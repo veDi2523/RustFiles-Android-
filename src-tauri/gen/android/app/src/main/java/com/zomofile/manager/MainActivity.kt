@@ -1003,10 +1003,14 @@ class MainActivity : TauriActivity() {
     fun biometricStatus(): String {
       val obj = JSONObject()
       val bm = BiometricManager.from(this@MainActivity)
-      val allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-        BiometricManager.Authenticators.BIOMETRIC_WEAK or
-        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-      val avail = bm.canAuthenticate(allowed) == BiometricManager.BIOMETRIC_SUCCESS
+      val bioOnly = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+        BiometricManager.Authenticators.BIOMETRIC_WEAK
+      val canBio = bm.canAuthenticate(bioOnly) == BiometricManager.BIOMETRIC_SUCCESS
+      val canCred = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        bm.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
+      } else {
+        false
+      }
       val metaF = vaultMetaFile()
       var enabled = false
       if (metaF.exists()) {
@@ -1014,7 +1018,8 @@ class MainActivity : TauriActivity() {
           enabled = JSONObject(metaF.readText()).optString("bioWrappedDek", "").isNotBlank()
         } catch (_: Exception) { }
       }
-      obj.put("available", avail)
+      obj.put("available", canBio || canCred)
+      obj.put("hasBiometric", canBio)
       obj.put("enabled", enabled)
       return obj.toString()
     }
@@ -1079,17 +1084,29 @@ class MainActivity : TauriActivity() {
               override fun onAuthenticationFailed() { }
             }
           )
-          val info = BiometricPrompt.PromptInfo.Builder()
+          val bm = BiometricManager.from(this@MainActivity)
+          val bioOnly = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
+          val canBio = bm.canAuthenticate(bioOnly) == BiometricManager.BIOMETRIC_SUCCESS
+
+          val builder = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Unlock Private Vault")
-            .setSubtitle("Verify your identity to decrypt files")
-            .setAllowedAuthenticators(
-              BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            )
-            .build()
+            .setSubtitle(if (canBio) "Touch fingerprint sensor or use face unlock" else "Confirm device screen lock")
+
+          if (canBio) {
+            // Force native Fingerprint / Face dialog instead of skipping straight to PIN
+            builder.setAllowedAuthenticators(bioOnly)
+            builder.setNegativeButtonText("Use Password")
+            builder.setConfirmationRequired(false)
+          } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+          } else {
+            @Suppress("DEPRECATION")
+            builder.setDeviceCredentialAllowed(true)
+          }
+
           suppressAutoLockOnce = true
-          prompt.authenticate(info)
+          prompt.authenticate(builder.build())
         } catch (e: Exception) {
           val safe = (e.message ?: "Biometric unavailable").replace("'", "")
           wv.evaluateJavascript("window.__zomoBioCb && window.__zomoBioCb('ERR:$safe')", null)

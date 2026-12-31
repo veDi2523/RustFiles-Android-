@@ -2326,7 +2326,10 @@
         openVaultBrowser();
       }
     } else {
-      toast((res || "Biometric failed").replace(/^ERR:/, ""));
+      const msg = (res || "").replace(/^ERR:/, "");
+      if (msg && !/cancel|use password/i.test(msg)) toast(msg);
+      const pw = document.getElementById("vaultUnlockPw");
+      if (pw) setTimeout(() => pw.focus(), 100);
     }
   };
   function getBioStatus() {
