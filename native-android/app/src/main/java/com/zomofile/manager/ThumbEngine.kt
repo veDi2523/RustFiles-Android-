@@ -38,6 +38,11 @@ object ThumbEngine {
     fun loadFrames(context: Context, entry: FileEntry): List<Bitmap> {
         val key = "${entry.path}|${entry.modified}"
         memCache.get(key)?.let { return it }
+        if (entry.isDir) {
+            val preview = loadFolderPreviews(context, entry.path)
+            if (preview.isNotEmpty()) memCache.put(key, preview)
+            return preview
+        }
         val ext = entry.ext.lowercase()
         val frames = when {
             ext in IMG_EXTS -> loadImageThumb(context, entry, key)?.let { listOf(it) }
@@ -48,6 +53,34 @@ object ThumbEngine {
         } ?: emptyList()
         if (frames.isNotEmpty()) memCache.put(key, frames)
         return frames
+    }
+
+    /**
+     * Loads up to 4 dynamic child previews for a non-empty folder (2x2 mosaic tile).
+     */
+    private fun loadFolderPreviews(context: Context, folderPath: String): List<Bitmap> {
+        val dir = File(folderPath)
+        val children = try {
+            dir.listFiles()?.filter { !it.name.startsWith('.') && it.isFile }?.sortedByDescending { it.lastModified() } ?: return emptyList()
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val result = mutableListOf<Bitmap>()
+        for (child in children) {
+            if (result.size >= 4) break
+            val ext = child.extension.lowercase()
+            val fe = FileEntry(child.name, child.absolutePath, false, child.length(), ext, 0, child.lastModified() / 1000L)
+            val key = "${fe.path}|${fe.modified}"
+            val bmp = when {
+                ext in IMG_EXTS -> loadImageThumb(context, fe, key)
+                ext in VID_EXTS -> loadVideoFrames(context, fe, key).firstOrNull()
+                ext == "pdf" -> loadPdfThumb(context, fe, key)
+                ext == "apk" -> loadApkThumb(context, fe, key)
+                else -> null
+            }
+            if (bmp != null) result.add(bmp)
+        }
+        return result
     }
 
     private fun loadImageThumb(context: Context, entry: FileEntry, key: String): Bitmap? = try {

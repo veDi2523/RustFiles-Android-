@@ -1,6 +1,5 @@
 package com.zomofile.manager
 
-import android.content.Context
 import android.provider.Settings
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -37,7 +36,8 @@ import kotlin.math.sin
 
 val LocalReducedMotion = compositionLocalOf { false }
 val LocalFrostOpacity = compositionLocalOf { 0.80f }
-val LocalFrostTint = compositionLocalOf { 0.55f }
+val LocalFrostTint = compositionLocalOf { 0.58f }
+val LocalAnimSpeed = compositionLocalOf { 1.0f } // 0.5x = snappy, 1.0x = normal, 2.0x = relaxed
 
 @Composable
 fun rememberReducedMotion(): Boolean {
@@ -52,29 +52,34 @@ fun rememberReducedMotion(): Boolean {
 }
 
 /**
- * Silky-smooth 90/120 Hz physics curves inspired by iOS springs (zero jitter, gentle settle).
+ * Silky-smooth 90/120 Hz physics curves scaled dynamically by user Animation Speed.
  */
 object LiquidPhysics {
-    fun <T> morphSpring(reduced: Boolean = false) =
-        if (reduced) tween<T>(durationMillis = 0)
-        else spring<T>(dampingRatio = 0.82f, stiffness = 380f)
+    private fun scaleStiffness(base: Float, speed: Float): Float {
+        // speed < 1 => faster (higher stiffness), speed > 1 => slower/relaxed (lower stiffness)
+        val s = speed.coerceIn(0.4f, 2.5f)
+        return base / (s * s)
+    }
 
-    fun <T> tactileSpring(reduced: Boolean = false) =
+    fun <T> morphSpring(reduced: Boolean = false, speed: Float = 1f) =
         if (reduced) tween<T>(durationMillis = 0)
-        else spring<T>(dampingRatio = 0.72f, stiffness = 500f)
+        else spring<T>(dampingRatio = 0.82f, stiffness = scaleStiffness(380f, speed))
 
-    fun <T> fluidSpring(reduced: Boolean = false) =
+    fun <T> tactileSpring(reduced: Boolean = false, speed: Float = 1f) =
         if (reduced) tween<T>(durationMillis = 0)
-        else spring<T>(dampingRatio = 0.86f, stiffness = 300f)
+        else spring<T>(dampingRatio = 0.72f, stiffness = scaleStiffness(500f, speed))
 
-    fun <T> elasticBounce(reduced: Boolean = false) =
+    fun <T> fluidSpring(reduced: Boolean = false, speed: Float = 1f) =
         if (reduced) tween<T>(durationMillis = 0)
-        else spring<T>(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow)
+        else spring<T>(dampingRatio = 0.86f, stiffness = scaleStiffness(300f, speed))
+
+    fun <T> elasticBounce(reduced: Boolean = false, speed: Float = 1f) =
+        if (reduced) tween<T>(durationMillis = 0)
+        else spring<T>(dampingRatio = 0.76f, stiffness = scaleStiffness(Spring.StiffnessMediumLow, speed))
 }
 
 /**
- * Creamy frosted Liquid Glass surface — zero expensive per-row shadow overdraw.
- * Uses user-configurable frostOpacity so cards look truly frosted and text stays crisp.
+ * Creamy frosted Liquid Glass surface — reads frostOpacity live with optional explicit override.
  */
 @Composable
 fun Modifier.liquidGlass(
@@ -82,27 +87,28 @@ fun Modifier.liquidGlass(
     darkMode: Boolean,
     glassMode: Boolean,
     shape: Shape = RoundedCornerShape(20.dp),
-    highlightAlpha: Float = if (darkMode) 0.24f else 0.88f,
-    fillTint: Color? = null
+    highlightAlpha: Float = if (darkMode) 0.24f else 0.90f,
+    fillTint: Color? = null,
+    frostOverride: Float? = null
 ): Modifier {
-    val frost = LocalFrostOpacity.current.coerceIn(0.45f, 0.96f)
+    val frost = (frostOverride ?: LocalFrostOpacity.current).coerceIn(0.35f, 0.98f)
     val topFill = fillTint ?: if (darkMode) {
-        if (glassMode) Color(0xFF1F1D3A).copy(alpha = frost) else colors.surface
+        if (glassMode) Color(0xFF211E3E).copy(alpha = frost) else colors.surface
     } else {
         if (glassMode) Color(0xFFFFFFFF).copy(alpha = frost) else colors.surface
     }
-    val bottomFill = fillTint?.copy(alpha = (fillTint.alpha * 0.82f)) ?: if (darkMode) {
-        if (glassMode) Color(0xFF141229).copy(alpha = (frost * 0.90f).coerceIn(0.40f, 0.94f)) else colors.surface
+    val bottomFill = fillTint?.copy(alpha = (fillTint.alpha * 0.84f)) ?: if (darkMode) {
+        if (glassMode) Color(0xFF141229).copy(alpha = (frost * 0.88f).coerceIn(0.30f, 0.95f)) else colors.surface
     } else {
-        if (glassMode) Color(0xFFF3F1FC).copy(alpha = (frost * 0.92f).coerceIn(0.42f, 0.95f)) else colors.surface
+        if (glassMode) Color(0xFFF1EFFC).copy(alpha = (frost * 0.90f).coerceIn(0.32f, 0.96f)) else colors.surface
     }
 
     val specularRim = Brush.linearGradient(
         colors = listOf(
             Color.White.copy(alpha = if (glassMode) highlightAlpha else (if (darkMode) 0.14f else 0.50f)),
-            colors.accent.p1.copy(alpha = if (glassMode) (if (darkMode) 0.30f else 0.22f) else 0.10f),
-            Color(0xFF5EEAD4).copy(alpha = if (glassMode) (if (darkMode) 0.20f else 0.16f) else 0.06f),
-            Color.White.copy(alpha = if (glassMode) (if (darkMode) 0.12f else 0.52f) else 0.08f)
+            colors.accent.p1.copy(alpha = if (glassMode) (if (darkMode) 0.34f else 0.24f) else 0.10f),
+            Color(0xFF5EEAD4).copy(alpha = if (glassMode) (if (darkMode) 0.22f else 0.18f) else 0.06f),
+            Color.White.copy(alpha = if (glassMode) (if (darkMode) 0.14f else 0.56f) else 0.08f)
         )
     )
 
@@ -113,7 +119,7 @@ fun Modifier.liquidGlass(
 }
 
 /**
- * Silky GPU-only tactile press feedback (no layout passes, interruptible).
+ * Silky GPU-only tactile press feedback respecting user Animation Speed.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -124,17 +130,18 @@ fun Modifier.liquidPress(
     pressScaleY: Float = 0.94f
 ): Modifier {
     val reduced = LocalReducedMotion.current
+    val speed = LocalAnimSpeed.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
 
     val sx by animateFloatAsState(
         targetValue = if (pressed) pressScaleX else 1f,
-        animationSpec = LiquidPhysics.tactileSpring(reduced),
+        animationSpec = LiquidPhysics.tactileSpring(reduced, speed),
         label = "lp_sx"
     )
     val sy by animateFloatAsState(
         targetValue = if (pressed) pressScaleY else 1f,
-        animationSpec = LiquidPhysics.tactileSpring(reduced),
+        animationSpec = LiquidPhysics.tactileSpring(reduced, speed),
         label = "lp_sy"
     )
 
@@ -152,32 +159,33 @@ fun Modifier.liquidPress(
 }
 
 /**
- * Ultra-fast 90/120 Hz ambient iridescent orbs.
- * NO full-screen Modifier.blur() — radial gradients are naturally velvety and cost ~0.1ms per frame!
+ * Ultra-fast 90/120 Hz ambient iridescent orbs (zero full-screen blur overhead).
  */
 @Composable
 fun LiquidGlassAmbientBackground(
     colors: RfColors,
     darkMode: Boolean,
     enabled: Boolean,
-    tintStrength: Float = 0.55f
+    tintStrength: Float = 0.58f
 ) {
     if (!enabled) return
     val reduced = LocalReducedMotion.current
+    val speed = LocalAnimSpeed.current
     var phase by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(reduced) {
+    LaunchedEffect(reduced, speed) {
         if (reduced) return@LaunchedEffect
         var startNanos = 0L
         while (true) {
             withFrameNanos { nanos ->
                 if (startNanos == 0L) startNanos = nanos
-                phase = ((nanos - startNanos) / 1_000_000_000f) * 0.22f
+                val rate = 0.22f / speed.coerceIn(0.4f, 2.5f)
+                phase = ((nanos - startNanos) / 1_000_000_000f) * rate
             }
         }
     }
 
-    val orbAlpha = (if (darkMode) 0.52f else 0.44f) * tintStrength.coerceIn(0.2f, 1f)
+    val orbAlpha = (if (darkMode) 0.58f else 0.48f) * tintStrength.coerceIn(0.15f, 1f)
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val w = size.width
@@ -185,12 +193,12 @@ fun LiquidGlassAmbientBackground(
         val c1 = Offset(w * (0.20f + 0.10f * sin(phase)), h * (0.12f + 0.05f * cos(phase * 0.8f)))
         val c2 = Offset(w * (0.85f + 0.07f * cos(phase * 0.9f)), h * (0.45f + 0.08f * sin(phase * 0.7f)))
         val c3 = Offset(w * (0.26f + 0.12f * cos(phase * 0.6f)), h * (0.86f + 0.04f * sin(phase * 1.1f)))
-        val r1 = w * 0.78f
-        val r2 = w * 0.72f
-        val r3 = w * 0.68f
+        val r1 = w * 0.82f
+        val r2 = w * 0.74f
+        val r3 = w * 0.70f
 
         drawCircle(Brush.radialGradient(listOf(colors.accent.p1.copy(alpha = orbAlpha), Color.Transparent), c1, r1), r1, c1)
-        drawCircle(Brush.radialGradient(listOf(Color(0xFF2DD4BF).copy(alpha = orbAlpha * 0.85f), Color.Transparent), c2, r2), r2, c2)
-        drawCircle(Brush.radialGradient(listOf(Color(0xFFF472B6).copy(alpha = orbAlpha * 0.82f), Color.Transparent), c3, r3), r3, c3)
+        drawCircle(Brush.radialGradient(listOf(Color(0xFF2DD4BF).copy(alpha = orbAlpha * 0.88f), Color.Transparent), c2, r2), r2, c2)
+        drawCircle(Brush.radialGradient(listOf(Color(0xFFF472B6).copy(alpha = orbAlpha * 0.84f), Color.Transparent), c3, r3), r3, c3)
     }
 }

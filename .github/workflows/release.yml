@@ -29,15 +29,12 @@ jobs:
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(command -v sdkmanager)"
-          fi
+          [ ! -x "$SDKMANAGER" ] && SDKMANAGER="$(command -v sdkmanager)"
           yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" --install "platforms;android-36" "platforms;android-37.0" "build-tools;36.0.0" "ndk;26.3.11579264" || \
-            "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "ndk;26.3.11579264"
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" "ndk;26.3.11579264"
           echo "NDK_HOME=$SDK/ndk/26.3.11579264" >> "$GITHUB_ENV"
 
-      - name: Setup Rust & Android target
+      - name: Setup Rust & Android arm64 target
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -45,14 +42,17 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: native-core
 
-      - name: Install tauri-cli v2
+      - name: Build pure Rust JNI core (arm64-v8a)
         run: |
-          if ! command -v cargo-binstall >/dev/null 2>&1; then
-            curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-          fi
-          cargo binstall tauri-cli --version "^2" --no-confirm || cargo install tauri-cli --version "^2" --locked
+          NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          cargo build --manifest-path native-core/Cargo.toml --release --target aarch64-linux-android
+          mkdir -p native-android/app/src/main/jniLibs/arm64-v8a
+          cp native-core/target/aarch64-linux-android/release/librustfiles_core.so native-android/app/src/main/jniLibs/arm64-v8a/
 
       - name: Configure release signing
         env:
@@ -68,26 +68,25 @@ jobs:
           [ -z "$KEY_PASSWORD" ] && MISSING="$MISSING ANDROID_KEY_PASSWORD"
           if [ -n "$MISSING" ]; then
             echo "::error::Missing signing secret(s):$MISSING"
-            echo "Add all 4 secrets under Settings > Secrets and variables > Actions."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > src-tauri/gen/android/app/zomo-release.jks
-          keytool -list -keystore src-tauri/gen/android/app/zomo-release.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
-          cat > src-tauri/gen/android/keystore.properties <<EOF
+          echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > native-android/app/zomo-release.jks
+          cat > native-android/keystore.properties <<EOF
           storeFile=zomo-release.jks
           storePassword=$KEYSTORE_PASSWORD
           keyAlias=$KEY_ALIAS
           keyPassword=$KEY_PASSWORD
           EOF
 
-      - name: Build arm64 release APK
+      - name: Build signed native Kotlin Compose APK
+        working-directory: native-android
         run: |
-          cargo tauri android build --apk --target aarch64
-          SRC="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
           TAG="${GITHUB_REF_NAME:-dev}"
-          mkdir -p dist
-          cp "$SRC" "dist/Rustfiles-${TAG}-arm64.apk"
-          ls -lh dist/
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release.apk "../dist/Rustfiles-${TAG}-arm64.apk"
+          ls -lh ../dist/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

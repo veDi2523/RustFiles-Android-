@@ -149,9 +149,11 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
 
     var darkMode by remember { mutableStateOf(prefs.getBoolean("dark", false)) }
     var glassMode by remember { mutableStateOf(prefs.getBoolean("glass", false)) }
-    var frostOpacity by remember { mutableFloatStateOf(prefs.getFloat("frost_opacity", 0.82f).coerceIn(0.48f, 0.95f)) }
-    var frostGlow by remember { mutableFloatStateOf(prefs.getFloat("frost_glow", 0.58f).coerceIn(0.20f, 1.0f)) }
+    var frostOpacity by remember { mutableFloatStateOf(prefs.getFloat("frost_opacity", 0.82f).coerceIn(0.45f, 0.96f)) }
+    var frostGlow by remember { mutableFloatStateOf(prefs.getFloat("frost_glow", 0.62f).coerceIn(0.15f, 1.0f)) }
+    var animSpeed by remember { mutableFloatStateOf(prefs.getFloat("anim_speed", 1.0f).coerceIn(0.5f, 2.0f)) }
     var accentKey by remember { mutableStateOf(prefs.getString("accent", "purple") ?: "purple") }
+    var deletingPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showHidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
     var showRecents by remember { mutableStateOf(prefs.getBoolean("recents", true)) }
     var gridView by remember { mutableStateOf(prefs.getBoolean("grid", false)) }
@@ -202,12 +204,9 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     var updateStatus by remember { mutableStateOf("Check ›") }
     var updateBusy by remember { mutableStateOf(false) }
 
-    // Built-in viewers
-    var photoViewerItems by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
-    var photoViewerStart by remember { mutableIntStateOf(0) }
-    var videoViewer by remember { mutableStateOf<FileEntry?>(null) }
-    var audioViewer by remember { mutableStateOf<FileEntry?>(null) }
-    var textViewer by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // Universal Swipeable Viewer (works for ANY file type in sequence!)
+    var universalViewerItems by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var universalViewerStart by remember { mutableIntStateOf(0) }
     var viewerIsVault by remember { mutableStateOf(false) }
 
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
@@ -328,31 +327,16 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     }
 
     fun closeViewer() {
-        photoViewerItems = emptyList(); videoViewer = null; audioViewer = null; textViewer = null
+        universalViewerItems = emptyList()
         if (viewerIsVault) { viewerIsVault = false; vault.clearPreviews() }
     }
 
     fun openSmart(entry: FileEntry, pool: List<FileEntry>, fromVault: Boolean = false) {
-        val ext = entry.ext.lowercase()
+        val filesOnly = pool.filter { !it.isDir }
+        val list = if (filesOnly.any { it.path == entry.path }) filesOnly else listOf(entry)
         viewerIsVault = fromVault
-        when {
-            ext in IMG_EXTS -> {
-                val imgs = pool.filter { !it.isDir && it.ext.lowercase() in IMG_EXTS }
-                photoViewerItems = imgs.ifEmpty { listOf(entry) }
-                photoViewerStart = photoViewerItems.indexOfFirst { it.path == entry.path }.coerceAtLeast(0)
-            }
-            ext in VID_EXTS -> videoViewer = entry
-            ext in AUD_EXTS -> audioViewer = entry
-            ext in TXT_EXTS -> scope.launch {
-                val txt = withContext(Dispatchers.IO) { RustCore.readTextPreview(entry.path) }
-                textViewer = entry.name to txt
-            }
-            else -> {
-                viewerIsVault = false
-                if (fromVault) vault.suppressAutoLockOnce = true
-                FileActions.openExternal(ctx, entry.path)
-            }
-        }
+        universalViewerItems = list
+        universalViewerStart = list.indexOfFirst { it.path == entry.path }.coerceAtLeast(0)
     }
 
     // Auto-lock when backgrounded
@@ -372,9 +356,9 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         }
     }
 
-    BackHandler(enabled = photoViewerItems.isNotEmpty() || videoViewer != null || audioViewer != null || textViewer != null || selectMode || searchOpen || screen != Screen.HOME) {
+    BackHandler(enabled = universalViewerItems.isNotEmpty() || selectMode || searchOpen || screen != Screen.HOME) {
         when {
-            photoViewerItems.isNotEmpty() || videoViewer != null || audioViewer != null || textViewer != null -> closeViewer()
+            universalViewerItems.isNotEmpty() -> closeViewer()
             selectMode -> { selectMode = false; selectedPaths = emptySet() }
             searchOpen -> { searchOpen = false; searchQuery = "" }
             screen == Screen.VAULT || screen == Screen.TRASH -> goHome()
@@ -397,7 +381,11 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
 
     // Root Layout
     val reducedMotion = LocalReducedMotion.current
-    CompositionLocalProvider(LocalFrostOpacity provides frostOpacity, LocalFrostTint provides frostGlow) {
+    CompositionLocalProvider(
+        LocalFrostOpacity provides frostOpacity,
+        LocalFrostTint provides frostGlow,
+        LocalAnimSpeed provides animSpeed
+    ) {
     Box(Modifier.fillMaxSize().background(colors.bg)) {
         // Silky 90/120 Hz radial-gradient ambient orbs (zero full-screen blur overhead)
         LiquidGlassAmbientBackground(colors = colors, darkMode = darkMode, enabled = glassMode, tintStrength = frostGlow)
@@ -527,6 +515,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         sortAsc = sortAsc,
                         selectMode = selectMode,
                         selectedPaths = selectedPaths,
+                        deletingPaths = deletingPaths,
                         onCrumbClick = { openDir(it) },
                         onTabSwitch = { toRecents ->
                             recentsTab = toRecents
@@ -565,7 +554,10 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                                 "move" -> { clipMode = "move"; clipPaths = listOf(entry.path); toast("Tap Paste in destination") }
                                 "details" -> scope.launch { detailsTarget = withContext(Dispatchers.IO) { RustCore.entryInfo(entry.path) } }
                                 "trash" -> scope.launch {
+                                    deletingPaths = deletingPaths + entry.path
+                                    delay((260 * animSpeed).toLong().coerceIn(80, 520))
                                     val r = withContext(Dispatchers.IO) { RustCore.moveToTrash(entry.path) }
+                                    deletingPaths = deletingPaths - entry.path
                                     if (r.startsWith("OK")) {
                                         toast("Moved to Recycle Bin"); refreshStats()
                                         if (activeCategory != null) openCategory(activeCategory!!, browserTitle) else openDir(currentPath, browserTitle)
@@ -671,6 +663,8 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 SmallBarBtn("Trash", danger = true) {
                     val list = selectedPaths.toList()
                     scope.launch {
+                        deletingPaths = deletingPaths + list
+                        delay((260 * animSpeed).toLong().coerceIn(80, 520))
                         var moved = 0
                         var lastErr: String? = null
                         withContext(Dispatchers.IO) {
@@ -679,6 +673,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                                 if (r.startsWith("OK")) moved++ else lastErr = r.removePrefix("ERR:")
                             }
                         }
+                        deletingPaths = deletingPaths - list.toSet()
                         if (moved > 0) toast("Moved $moved item(s) to Recycle Bin")
                         else toast(lastErr ?: "Could not move to Recycle Bin")
                         selectMode = false; selectedPaths = emptySet(); refreshStats()
@@ -732,26 +727,31 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 14.dp, start = 18.dp, end = 18.dp)
         )
 
-        // Built-in Viewers
-        if (photoViewerItems.isNotEmpty()) {
-            PhotoPagerViewer(photoViewerItems, photoViewerStart, onClose = { closeViewer() }, onShare = { FileActions.share(ctx, listOf(it.path)) })
-        }
-        videoViewer?.let { v ->
-            VideoViewerOverlay(v, onClose = { closeViewer() }, onShare = { FileActions.share(ctx, listOf(v.path)) })
-        }
-        audioViewer?.let { a ->
-            AudioViewerOverlay(a, colors, onClose = { closeViewer() })
-        }
-        textViewer?.let { (name, content) ->
-            TextViewerOverlay(name, content, onClose = { closeViewer() })
+        // Universal Swipeable Viewer for ANY file type (Photo, Video w/ -10s/+10s, Audio, Text, PDF/DOC/APK)
+        if (universalViewerItems.isNotEmpty()) {
+            UniversalPagerViewer(
+                items = universalViewerItems,
+                startIndex = universalViewerStart,
+                colors = colors,
+                onClose = { closeViewer() },
+                onShare = { FileActions.share(ctx, listOf(it.path)) },
+                onOpenExternal = {
+                    if (viewerIsVault) vault.suppressAutoLockOnce = true
+                    FileActions.openExternal(ctx, it.path, forceChooser = true)
+                }
+            )
         }
     }
     }
 
-    // Settings Modal
+    // Settings Modal (live frost preview & animation speed slider)
     if (showSettings) {
-        ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = colors.surface) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).padding(bottom = 24.dp)) {
+        val sheetBg = if (glassMode) {
+            if (darkMode) Color(0xFF191730).copy(alpha = frostOpacity.coerceIn(0.65f, 0.96f))
+            else Color(0xFFFFFFFF).copy(alpha = frostOpacity.coerceIn(0.70f, 0.97f))
+        } else colors.surface
+        ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = sheetBg) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp).padding(bottom = 26.dp)) {
                 Text("Settings & Appearance", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(10.dp))
                 ToggleRow("Dark Mode", "Light & deep indigo theme", darkMode, colors) {
@@ -761,7 +761,15 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     glassMode = it; prefs.edit().putBoolean("glass", it).apply()
                 }
                 AnimatedVisibility(visible = glassMode) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        // Live preview swatch inside sheet so user sees frost immediately!
+                        Box(
+                            Modifier.fillMaxWidth().height(42.dp).padding(bottom = 8.dp)
+                                .liquidGlass(colors, darkMode, true, RoundedCornerShape(14.dp), frostOverride = frostOpacity),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Live Frost Preview • ${(frostOpacity * 100).toInt()}%", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Frost Opacity", color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                             Text("${(frostOpacity * 100).toInt()}%", color = colors.muted, fontSize = 12.sp)
@@ -769,7 +777,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         Slider(
                             value = frostOpacity,
                             onValueChange = { frostOpacity = it; prefs.edit().putFloat("frost_opacity", it).apply() },
-                            valueRange = 0.50f..0.95f
+                            valueRange = 0.45f..0.96f
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Ambient Glow", color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
@@ -778,10 +786,29 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         Slider(
                             value = frostGlow,
                             onValueChange = { frostGlow = it; prefs.edit().putFloat("frost_glow", it).apply() },
-                            valueRange = 0.20f..1.0f
+                            valueRange = 0.15f..1.0f
                         )
                     }
                 }
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Animation Speed", color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        when {
+                            animSpeed <= 0.7f -> "Snappy (${String.format("%.1f", animSpeed)}×)"
+                            animSpeed >= 1.4f -> "Relaxed (${String.format("%.1f", animSpeed)}×)"
+                            else -> "Normal (${String.format("%.1f", animSpeed)}×)"
+                        },
+                        color = colors.accent.p1,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = animSpeed,
+                    onValueChange = { animSpeed = it; prefs.edit().putFloat("anim_speed", it).apply() },
+                    valueRange = 0.5f..2.0f
+                )
                 ToggleRow("Show Hidden Files", "Reveal dot-files in folders", showHidden, colors) {
                     showHidden = it; prefs.edit().putBoolean("hidden", it).apply()
                     if (screen == Screen.BROWSER && activeCategory == null) openDir(currentPath, browserTitle)
@@ -834,7 +861,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Check for Updates", color = colors.text, fontWeight = FontWeight.Bold)
-                        Text("Rustfiles v2.2.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
+                        Text("Rustfiles v2.3.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
                     }
                     Text(updateStatus, color = colors.accent.p1, fontWeight = FontWeight.Bold)
                 }
@@ -1345,6 +1372,7 @@ private fun BrowserView(
     sortAsc: Boolean,
     selectMode: Boolean,
     selectedPaths: Set<String>,
+    deletingPaths: Set<String>,
     onCrumbClick: (String) -> Unit,
     onTabSwitch: (Boolean) -> Unit,
     onGridColsChange: (Int) -> Unit,
@@ -1418,13 +1446,23 @@ private fun BrowserView(
                 horizontalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 items(items, key = { it.path }) { entry ->
-                    FileGridCard(entry, colors, selectMode, entry.path in selectedPaths, { onItemClick(entry) }, { onItemLongClick(entry) }, onAction)
+                    AnimatedVisibility(
+                        visible = entry.path !in deletingPaths,
+                        exit = fadeOut() + scaleOut(targetScale = 0.8f)
+                    ) {
+                        FileGridCard(entry, colors, selectMode, entry.path in selectedPaths, { onItemClick(entry) }, { onItemLongClick(entry) }, onAction)
+                    }
                 }
             }
         } else {
             LazyColumn(contentPadding = PaddingValues(bottom = 110.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 items(items, key = { it.path }) { entry ->
-                    FileRowCard(entry, colors, selectMode, entry.path in selectedPaths, false, { onItemClick(entry) }, { onItemLongClick(entry) }, onAction)
+                    AnimatedVisibility(
+                        visible = entry.path !in deletingPaths,
+                        exit = fadeOut() + scaleOut(targetScale = 0.85f) + androidx.compose.animation.shrinkVertically()
+                    ) {
+                        FileRowCard(entry, colors, selectMode, entry.path in selectedPaths, false, { onItemClick(entry) }, { onItemLongClick(entry) }, onAction)
+                    }
                 }
             }
         }
@@ -1454,21 +1492,22 @@ private fun SmallPill(label: String, colors: RfColors, onClick: () -> Unit) {
 @Composable
 private fun EntryThumb(entry: FileEntry, modifier: Modifier) {
     val ctx = LocalContext.current
-    var frames by remember(entry.path, entry.modified) { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var frames by remember(entry.path, entry.modified, entry.itemCount) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var frameIdx by remember { mutableIntStateOf(0) }
     val ext = entry.ext.lowercase()
-    val hasNativeThumb = !entry.isDir && (ext in IMG_EXTS || ext in VID_EXTS || ext == "pdf" || ext == "apk")
+    val hasDynamicThumb = if (entry.isDir) entry.itemCount > 0 else (ext in IMG_EXTS || ext in VID_EXTS || ext == "pdf" || ext == "apk")
 
-    LaunchedEffect(entry.path, entry.modified) {
-        if (hasNativeThumb) frames = withContext(Dispatchers.IO) { ThumbEngine.loadFrames(ctx, entry) }
+    LaunchedEffect(entry.path, entry.modified, entry.itemCount) {
+        if (hasDynamicThumb) frames = withContext(Dispatchers.IO) { ThumbEngine.loadFrames(ctx, entry) }
     }
-    LaunchedEffect(frames.size) {
-        if (frames.size > 1) {
+    LaunchedEffect(frames.size, entry.isDir) {
+        if (!entry.isDir && frames.size > 1) {
             while (true) { delay(1200); frameIdx = (frameIdx + 1) % frames.size }
         }
     }
 
     val bg = when {
+        entry.isDir && entry.itemCount == 0 -> Color(0xFF94A3B8)
         entry.isDir -> Color(0xFFF59E0B)
         ext in IMG_EXTS -> Color(0xFFEC4899)
         ext in VID_EXTS -> Color(0xFFF97316)
@@ -1477,10 +1516,32 @@ private fun EntryThumb(entry: FileEntry, modifier: Modifier) {
         else -> Color(0xFF6366F1)
     }
     Box(modifier.clip(RoundedCornerShape(13.dp)).background(bg), contentAlignment = Alignment.Center) {
-        if (frames.isNotEmpty()) {
+        if (entry.isDir && frames.isNotEmpty()) {
+            // Dynamic 2x2 folder content mosaic preview!
+            if (frames.size == 1) {
+                Image(bitmap = frames[0].asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Column(Modifier.fillMaxSize().padding(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Image(bitmap = frames[0].asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)))
+                        if (frames.size > 1) Image(bitmap = frames[1].asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)))
+                    }
+                    if (frames.size > 2) {
+                        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Image(bitmap = frames[2].asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)))
+                            if (frames.size > 3) Image(bitmap = frames[3].asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)))
+                        }
+                    }
+                }
+            }
+            Box(Modifier.align(Alignment.BottomEnd).padding(2.dp).size(14.dp).clip(CircleShape).background(Color(0xBBF59E0B)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Folder, null, tint = Color.White, modifier = Modifier.size(9.dp))
+            }
+        } else if (frames.isNotEmpty()) {
             Image(bitmap = frames[frameIdx % frames.size].asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
             val icon = when {
+                entry.isDir && entry.itemCount == 0 -> Icons.Rounded.FolderOpen
                 entry.isDir -> Icons.Rounded.Folder
                 ext in IMG_EXTS -> Icons.Rounded.Image
                 ext in VID_EXTS -> Icons.Rounded.Videocam
@@ -1680,108 +1741,169 @@ private fun VaultView(colors: RfColors, vault: VaultManager, items: List<VaultIt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhotoPagerViewer(items: List<FileEntry>, startIndex: Int, onClose: () -> Unit, onShare: (FileEntry) -> Unit) {
+private fun UniversalPagerViewer(
+    items: List<FileEntry>,
+    startIndex: Int,
+    colors: RfColors,
+    onClose: () -> Unit,
+    onShare: (FileEntry) -> Unit,
+    onOpenExternal: (FileEntry) -> Unit
+) {
     val pager = rememberPagerState(initialPage = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) { items.size }
-    Box(Modifier.fillMaxSize().background(Color(0xF5090814)).statusBarsPadding().navigationBarsPadding()) {
+    val curItem = items.getOrNull(pager.currentPage)
+    Box(Modifier.fillMaxSize().background(Color(0xFA090814)).statusBarsPadding().navigationBarsPadding()) {
         HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
             val item = items[page]
-            var bmp by remember(item.path) { mutableStateOf<Bitmap?>(null) }
-            var scale by remember { mutableFloatStateOf(1f) }
-            var offset by remember { mutableStateOf(Offset.Zero) }
-            LaunchedEffect(item.path) {
-                bmp = withContext(Dispatchers.IO) { runCatching { android.graphics.BitmapFactory.decodeFile(item.path) }.getOrNull() }
-            }
-            Box(
-                Modifier.fillMaxSize().pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = { scale = if (scale > 1.2f) 1f else 2.5f; offset = Offset.Zero })
-                }.pointerInput(scale) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val next = (scale * zoom).coerceIn(1f, 4f)
-                        scale = next
-                        offset = if (next > 1.05f) offset + pan else Offset.Zero
+            val ext = item.ext.lowercase()
+            val isActive = pager.currentPage == page
+            when {
+                ext in IMG_EXTS -> {
+                    var bmp by remember(item.path) { mutableStateOf<Bitmap?>(null) }
+                    var scale by remember { mutableFloatStateOf(1f) }
+                    var offset by remember { mutableStateOf(Offset.Zero) }
+                    LaunchedEffect(item.path) {
+                        bmp = withContext(Dispatchers.IO) { runCatching { android.graphics.BitmapFactory.decodeFile(item.path) }.getOrNull() }
                     }
-                },
-                contentAlignment = Alignment.Center
-            ) {
-                if (bmp != null) {
-                    Image(
-                        bmp!!.asImageBitmap(), null, contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
+                    Box(
+                        Modifier.fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures(onDoubleTap = { scale = if (scale > 1.2f) 1f else 2.5f; offset = Offset.Zero })
+                            }
+                            .pointerInput(scale) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val next = (scale * zoom).coerceIn(1f, 4f)
+                                    scale = next
+                                    offset = if (next > 1.05f) offset + pan else Offset.Zero
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (bmp != null) {
+                            Image(
+                                bmp!!.asImageBitmap(), null, contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
+                            )
+                        } else CircularProgressIndicator(color = Color.White)
+                    }
+                }
+                ext in VID_EXTS -> {
+                    var skipLabel by remember { mutableStateOf<String?>(null) }
+                    var videoRef by remember { mutableStateOf<VideoView?>(null) }
+                    LaunchedEffect(skipLabel) {
+                        if (skipLabel != null) { delay(750); skipLabel = null }
+                    }
+                    LaunchedEffect(isActive) {
+                        if (!isActive) runCatching { videoRef?.pause() }
+                    }
+                    Box(
+                        Modifier.fillMaxSize().pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = { pos ->
+                                    val vv = videoRef ?: return@detectTapGestures
+                                    val delta = if (pos.x < size.width / 2f) -10_000 else 10_000
+                                    val next = (vv.currentPosition + delta).coerceIn(0, vv.duration.coerceAtLeast(0))
+                                    vv.seekTo(next)
+                                    skipLabel = if (delta < 0) "⏪ -10s" else "⏩ +10s"
+                                },
+                                onTap = {
+                                    val vv = videoRef ?: return@detectTapGestures
+                                    if (vv.isPlaying) vv.pause() else vv.start()
+                                }
+                            )
+                        },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isActive) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    VideoView(ctx).apply {
+                                        setVideoURI(Uri.fromFile(File(item.path)))
+                                        setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
+                                        start()
+                                        videoRef = this
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            EntryThumb(item, Modifier.size(180.dp))
+                        }
+                        AnimatedVisibility(visible = skipLabel != null, enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
+                            Box(Modifier.clip(CircleShape).background(Color(0xBB000000)).padding(horizontal = 22.dp, vertical = 12.dp)) {
+                                Text(skipLabel ?: "", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    }
+                }
+                ext in AUD_EXTS -> {
+                    var playing by remember { mutableStateOf(false) }
+                    val player = remember(item.path) {
+                        runCatching { MediaPlayer().apply { setDataSource(item.path); prepare() } }.getOrNull()
+                    }
+                    LaunchedEffect(isActive) {
+                        if (isActive) { runCatching { player?.start(); playing = true } }
+                        else { runCatching { player?.pause(); playing = false } }
+                    }
+                    DisposableEffect(item.path) { onDispose { runCatching { player?.stop(); player?.release() } } }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            Modifier.padding(24.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xFF1A1830)).padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(Modifier.size(96.dp).clip(CircleShape).background(Brush.linearGradient(listOf(colors.accent.p1, Color(0xFFEC4899)))), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.MusicNote, null, tint = Color.White, modifier = Modifier.size(44.dp))
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Text(item.name, color = Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                            Text(fmtSize(item.size), color = Color(0xFFB4B0D6), fontSize = 12.sp)
+                            Spacer(Modifier.height(14.dp))
+                            Button(onClick = {
+                                if (player?.isPlaying == true) { player.pause(); playing = false }
+                                else { player?.start(); playing = true }
+                            }) { Text(if (playing) "Pause" else "Play") }
+                        }
+                    }
+                }
+                ext in TXT_EXTS -> {
+                    var content by remember(item.path) { mutableStateOf("Loading...") }
+                    LaunchedEffect(item.path) {
+                        content = withContext(Dispatchers.IO) { RustCore.readTextPreview(item.path) }
+                    }
+                    Text(
+                        content.ifEmpty { "(Empty file)" },
+                        color = Color(0xFFE2E8F0),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.fillMaxSize().padding(top = 68.dp, start = 14.dp, end = 14.dp, bottom = 20.dp)
+                            .clip(RoundedCornerShape(14.dp)).background(Color(0xFF17162A)).verticalScroll(rememberScrollState()).padding(14.dp)
                     )
-                } else CircularProgressIndicator(color = Color.White)
+                }
+                else -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                            EntryThumb(item, Modifier.size(160.dp))
+                            Spacer(Modifier.height(16.dp))
+                            Text(item.name, color = Color.White, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center, fontSize = 16.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Text("${ext.uppercase().ifEmpty { "FILE" }} • ${fmtSize(item.size)}", color = Color(0xFFB4B0D6), fontSize = 12.5.sp)
+                            Spacer(Modifier.height(18.dp))
+                            Button(onClick = { onOpenExternal(item) }) {
+                                Icon(Icons.Rounded.OpenInNew, null); Spacer(Modifier.width(6.dp)); Text("Open With App")
+                            }
+                        }
+                    }
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onClose, colors = ButtonDefaults.buttonColors(containerColor = Color(0x33FFFFFF))) { Text("Close", color = Color.White) }
-            Text("${pager.currentPage + 1} / ${items.size}", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-            Button(onClick = { onShare(items[pager.currentPage]) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0x33FFFFFF))) { Text("Share", color = Color.White) }
-        }
-    }
-}
-
-@Composable
-private fun VideoViewerOverlay(entry: FileEntry, onClose: () -> Unit, onShare: () -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
-        AndroidView(
-            factory = { ctx ->
-                VideoView(ctx).apply {
-                    setVideoURI(Uri.fromFile(File(entry.path)))
-                    setMediaController(android.widget.MediaController(ctx).also { it.setAnchorView(this) })
-                    start()
-                }
-            },
-            modifier = Modifier.fillMaxWidth().align(Alignment.Center)
-        )
-        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Button(onClick = onClose, colors = ButtonDefaults.buttonColors(containerColor = Color(0x44FFFFFF))) { Text("Close", color = Color.White) }
-            Button(onClick = onShare, colors = ButtonDefaults.buttonColors(containerColor = Color(0x44FFFFFF))) { Text("Share", color = Color.White) }
-        }
-    }
-}
-
-@Composable
-private fun AudioViewerOverlay(entry: FileEntry, colors: RfColors, onClose: () -> Unit) {
-    var playing by remember { mutableStateOf(true) }
-    val player = remember(entry.path) {
-        MediaPlayer().apply { setDataSource(entry.path); prepare(); start() }
-    }
-    DisposableEffect(Unit) { onDispose { runCatching { player.stop(); player.release() } } }
-    Box(Modifier.fillMaxSize().background(Color(0xF5090814)), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.padding(24.dp).clip(RoundedCornerShape(28.dp)).background(colors.surface).padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(Modifier.size(96.dp).clip(CircleShape).background(Brush.linearGradient(listOf(colors.accent.p1, Color(0xFFEC4899)))), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.MusicNote, null, tint = Color.White, modifier = Modifier.size(44.dp))
+            Button(onClick = onClose, colors = ButtonDefaults.buttonColors(containerColor = Color(0x44000000))) { Text("Close", color = Color.White) }
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(curItem?.name ?: "", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${pager.currentPage + 1} / ${items.size} • Swipe", color = Color(0xCCFFFFFF), fontSize = 10.sp)
             }
-            Spacer(Modifier.height(14.dp))
-            Text(entry.name, color = colors.text, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { if (player.isPlaying) { player.pause(); playing = false } else { player.start(); playing = true } }) {
-                    Text(if (playing) "Pause" else "Play")
-                }
-                OutlinedButton(onClick = onClose) { Text("Close") }
+            if (curItem != null) {
+                Button(onClick = { onShare(curItem) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0x44000000))) { Text("Share", color = Color.White) }
             }
         }
-    }
-}
-
-@Composable
-private fun TextViewerOverlay(name: String, content: String, onClose: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(Color(0xFF0E0D1B)).statusBarsPadding().navigationBarsPadding().padding(14.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onClose, colors = ButtonDefaults.buttonColors(containerColor = Color(0x33FFFFFF))) { Text("Close", color = Color.White) }
-            Spacer(Modifier.width(10.dp))
-            Text(name, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            content.ifEmpty { "(Empty file)" },
-            color = Color(0xFFE2E8F0),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.5.sp,
-            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0xFF17162A)).verticalScroll(rememberScrollState()).padding(14.dp)
-        )
     }
 }
