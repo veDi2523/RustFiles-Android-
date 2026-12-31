@@ -21,6 +21,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.ln
 import kotlin.math.pow
@@ -125,6 +126,46 @@ object FileActions {
             paths.forEach { val f = File(it); if (f.exists() && f.absolutePath != target.absolutePath) add(f, f.name) }
         }
         target
+    }
+
+    /**
+     * Safe ZIP extraction with Zip-Slip path traversal protection.
+     */
+    fun extractZip(zipPath: String, destDir: File): Result<File> = runCatching {
+        val zipFile = File(zipPath)
+        require(zipFile.exists()) { "ZIP file not found" }
+        var targetDir = destDir
+        var i = 1
+        while (targetDir.exists() && i < 1000) {
+            targetDir = File(destDir.parentFile, "${destDir.name} ($i)")
+            i++
+        }
+        targetDir.mkdirs()
+        val canonicalBase = targetDir.canonicalPath + File.separator
+        ZipInputStream(BufferedInputStream(FileInputStream(zipFile), 16384)).use { zis ->
+            var entry = zis.nextEntry
+            val buf = ByteArray(16384)
+            while (entry != null) {
+                val outFile = File(targetDir, entry.name)
+                if (!outFile.canonicalPath.startsWith(canonicalBase)) {
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                    continue
+                }
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    BufferedOutputStream(FileOutputStream(outFile), buf.size).use { bos ->
+                        var n: Int
+                        while (zis.read(buf).also { n = it } != -1) bos.write(buf, 0, n)
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        targetDir
     }
 
     fun openAllFilesSettings(context: Context) {

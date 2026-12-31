@@ -52,6 +52,13 @@ data class EntryInfo(
     val readonly: Boolean
 )
 
+data class CleanupReport(
+    val largeFiles: List<FileEntry>,
+    val emptyDirs: List<FileEntry>,
+    val duplicateGroups: List<List<FileEntry>>,
+    val reclaimableBytes: Long
+)
+
 object RustCore {
     init {
         System.loadLibrary("rustfiles_core")
@@ -75,6 +82,7 @@ object RustCore {
     external fun restoreFromTrash(id: String): String
     external fun deleteFromTrash(id: String): String
     external fun emptyTrash(): String
+    external fun analyzeCleanup(minLargeMb: Long): String
 
     fun storageInfo(): StorageInfo = try {
         val j = JSONObject(getStorageInfo())
@@ -149,4 +157,15 @@ object RustCore {
             readonly = o.optBoolean("readonly")
         )
     } catch (_: Exception) { null }
+
+    fun cleanupReport(minLargeMb: Long = 50L): CleanupReport = try {
+        val j = JSONObject(analyzeCleanup(minLargeMb))
+        val large = parseEntries(j.optJSONArray("large_files")?.toString() ?: "[]")
+        val empty = parseEntries(j.optJSONArray("empty_dirs")?.toString() ?: "[]")
+        val dupsArr = j.optJSONArray("duplicate_groups") ?: JSONArray()
+        val dups = List(dupsArr.length()) { i -> parseEntries(dupsArr.optJSONArray(i)?.toString() ?: "[]") }
+        CleanupReport(large, empty, dups, j.optLong("reclaimable_bytes", 0L))
+    } catch (_: Exception) {
+        CleanupReport(emptyList(), emptyList(), emptyList(), 0L)
+    }
 }

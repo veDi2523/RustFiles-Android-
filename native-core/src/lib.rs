@@ -888,3 +888,163 @@ pub extern "system" fn Java_com_zomofile_manager_RustCore_emptyTrash(
     let _ = save_trash_index(&[]);
     to_jstring(&mut env, &format!("OK:{count}"))
 }
+
+#[derive(Serialize)]
+struct CleanupReport {
+    large_files: Vec<FileEntry>,
+    empty_dirs: Vec<FileEntry>,
+    duplicate_groups: Vec<Vec<FileEntry>>,
+    reclaimable_bytes: u64,
+}
+
+fn quick_fingerprint(path: &Path, size: u64) -> Option<u64> {
+    use std::io::Seek;
+    use std::io::SeekFrom;
+    let mut f = fs::File::open(path).ok()?;
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut buf = [0u8; 4096];
+    let n = f.read(&mut buf).ok()?;
+    for &b in &buf[..n] {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    if size > 8192 {
+        let _ = f.seek(SeekFrom::End(-4096));
+        let n2 = f.read(&mut buf).ok()?;
+        for &b in &buf[..n2] {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    Some(h ^ size)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_zomofile_manager_RustCore_analyzeCleanup(
+    mut env: JNIEnv,
+    _class: JClass,
+    min_large_mb: i64,
+) -> jstring {
+    use std::collections::HashMap;
+    let min_bytes = (min_large_mb.max(1) as u64) * 1024 * 1024;
+    let mut stack = vec![(PathBuf::from(storage_root()), 0usize)];
+    let mut visited = 0usize;
+    let mut large_files: Vec<FileEntry> = Vec::new();
+    let mut empty_dirs: Vec<FileEntry> = Vec::new();
+    let mut by_size: HashMap<u64, Vec<FileEntry>> = HashMap::new();
+
+    while let Some((dir, depth)) = stack.pop() {
+        if visited >= MAX_BREAKDOWN_DIRS {
+            break;
+        }
+        visited += 1;
+        let rd = match fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let mut child_count = 0usize;
+        for item in rd.flatten() {
+            let name = item.file_name().to_string_lossy().to_string();
+            if name == TRASH_DIR_NAME {
+                child_count += 1;
+                continue;
+            }
+            let ft = match item.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            child_count += 1;
+            let p = item.path();
+            if ft.is_dir() {
+                if depth < MAX_BREAKDOWN_DEPTH && !should_skip_dir(&p) && !name.starts_with('.') {
+                    stack.push((p, depth + 1));
+                }
+                continue;
+            }
+            if !ft.is_file() || name.starts_with('.') {
+                continue;
+            }
+            let meta = match item.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let len = meta.len();
+            let entry = FileEntry {
+                name,
+                path: p.to_string_lossy().to_string(),
+                is_dir: false,
+                size: len,
+                ext: ext_lower(&p),
+                item_count: 0,
+                modified: modified_secs(&meta),
+            };
+            if len >= min_bytes {
+                large_files.push(entry.clone());
+            }
+            if len >= 256 * 1024 {
+                by_size.entry(len).or_default().push(entry);
+            }
+        }
+        if child_count == 0 && depth > 0 {
+            let name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            if !name.is_empty() && !name.starts_with('.') {
+                empty_dirs.push(FileEntry {
+                    name,
+                    path: dir.to_string_lossy().to_string(),
+                    is_dir: true,
+                    size: 0,
+                    ext: String::new(),
+                    item_count: 0,
+                    modified: 0,
+                });
+            }
+        }
+    }
+
+    large_files.sort_by(|a, b| b.size.cmp(&a.size));
+    large_files.truncate(80);
+    empty_dirs.truncate(80);
+
+    let mut duplicate_groups: Vec<Vec<FileEntry>> = Vec::new();
+    let mut reclaimable_bytes = 0u64;
+    for (size, group) in by_size {
+        if group.len() < 2 {
+            continue;
+        }
+        let mut by_hash: HashMap<u64, Vec<FileEntry>> = HashMap::new();
+        for e in group {
+            if let Some(fp) = quick_fingerprint(Path::new(&e.path), size) {
+                by_hash.entry(fp).or_default().push(e);
+            }
+        }
+        for (_, dupes) in by_hash {
+            if dupes.len() >= 2 {
+                reclaimable_bytes =
+                    reclaimable_bytes.saturating_add(size.saturating_mul((dupes.len() - 1) as u64));
+                duplicate_groups.push(dupes);
+            }
+        }
+    }
+    duplicate_groups.sort_by(|a, b| {
+        let sa = a.first().map(|e| e.size).unwrap_or(0);
+        let sb = b.first().map(|e| e.size).unwrap_or(0);
+        sb.cmp(&sa)
+    });
+    duplicate_groups.truncate(40);
+
+    let report = CleanupReport {
+        large_files,
+        empty_dirs,
+        duplicate_groups,
+        reclaimable_bytes,
+    };
+    let json = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+    to_jstring(&mut env, &json)
+}

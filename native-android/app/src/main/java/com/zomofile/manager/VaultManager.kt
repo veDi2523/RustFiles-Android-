@@ -334,7 +334,17 @@ class VaultManager(private val context: Context) {
     } catch (_: Exception) { JSONArray() }
 
     private fun saveIndex(dek: ByteArray, arr: JSONArray) {
-        indexFile().writeBytes(gcmEncrypt(dek, arr.toString().toByteArray(Charsets.UTF_8)))
+        val enc = gcmEncrypt(dek, arr.toString().toByteArray(Charsets.UTF_8))
+        val target = indexFile()
+        val tmp = File(vaultDir(), "index.enc.tmp")
+        FileOutputStream(tmp).use {
+            it.write(enc)
+            it.fd.sync()
+        }
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(enc)
+            tmp.delete()
+        }
     }
 
     fun listItems(): List<VaultItem> {

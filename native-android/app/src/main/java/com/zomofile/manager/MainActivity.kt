@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.view.WindowManager
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
@@ -47,6 +48,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.Launch
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -82,7 +87,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class Screen { HOME, BROWSER, TRASH, VAULT }
+private enum class Screen { HOME, BROWSER, TRASH, VAULT, CLEANUP }
 private enum class SortKey(val label: String) { NAME("Name"), DATE("Date"), SIZE("Size"), TYPE("Type") }
 
 class MainActivity : FragmentActivity() {
@@ -94,6 +99,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         preferHighRefreshRate()
         vault = VaultManager(this)
+        vault.clearPreviews() // Crash-safe cleanup of any leftover decrypted previews
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
             FileActions.openAllFilesSettings(this)
         }
@@ -180,6 +186,11 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     var browserItems by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var trashItems by remember { mutableStateOf<List<TrashEntry>>(emptyList()) }
     var trashCount by remember { mutableIntStateOf(0) }
+    var cleanupReport by remember { mutableStateOf<CleanupReport?>(null) }
+    var cleanupLoading by remember { mutableStateOf(false) }
+    var lastBreakdownAt by remember { mutableLongStateOf(0L) }
+    var undoTrashLabel by remember { mutableStateOf<String?>(null) }
+    var undoTick by remember { mutableIntStateOf(0) }
     var vaultStatus by remember { mutableStateOf(vault.status()) }
     var vaultItems by remember { mutableStateOf<List<VaultItem>>(emptyList()) }
 
@@ -226,17 +237,30 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         return list.sortedWith(cmp)
     }
 
-    fun refreshStats() {
+    fun refreshStats(forceBreakdown: Boolean = false) {
         scope.launch {
             val st = withContext(Dispatchers.IO) { RustCore.storageInfo() }
             val tc = withContext(Dispatchers.IO) { RustCore.getTrashCount() }
             storage = st; rootPath = st.root; trashCount = tc
             vaultStatus = vault.status()
-            val bd = withContext(Dispatchers.IO) { RustCore.breakdown() }
-            breakdown = bd
+            val now = System.currentTimeMillis()
+            if (forceBreakdown || lastBreakdownAt == 0L || now - lastBreakdownAt > 60_000L) {
+                lastBreakdownAt = now
+                val bd = withContext(Dispatchers.IO) { RustCore.breakdown() }
+                breakdown = bd
+            }
             if (showRecents) {
                 recentFiles = withContext(Dispatchers.IO) { RustCore.parseEntries(RustCore.scanCategory("recents")).take(6) }
             }
+        }
+    }
+
+    fun openCleanup() {
+        if (screen == Screen.VAULT) { vault.lock(); vaultStatus = vault.status() }
+        screen = Screen.CLEANUP; cleanupLoading = true
+        scope.launch {
+            cleanupReport = withContext(Dispatchers.IO) { RustCore.cleanupReport(50L) }
+            cleanupLoading = false
         }
     }
 
@@ -339,6 +363,24 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         universalViewerStart = list.indexOfFirst { it.path == entry.path }.coerceAtLeast(0)
     }
 
+    // Block screenshots & recents thumbnail whenever Private Vault or a vaulted preview is open
+    DisposableEffect(screen, viewerIsVault) {
+        if (screen == Screen.VAULT || viewerIsVault) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose { }
+    }
+
+    // Auto-dismiss Undo pill after 4 seconds
+    LaunchedEffect(undoTick) {
+        if (undoTrashLabel != null) {
+            delay(4000)
+            undoTrashLabel = null
+        }
+    }
+
     // Auto-lock when backgrounded
     LaunchedEffect(autoLockSignal) {
         if (autoLockSignal > 0 && screen == Screen.VAULT) {
@@ -361,7 +403,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             universalViewerItems.isNotEmpty() -> closeViewer()
             selectMode -> { selectMode = false; selectedPaths = emptySet() }
             searchOpen -> { searchOpen = false; searchQuery = "" }
-            screen == Screen.VAULT || screen == Screen.TRASH -> goHome()
+            screen == Screen.VAULT || screen == Screen.TRASH || screen == Screen.CLEANUP -> goHome()
             screen == Screen.BROWSER -> {
                 val parent = File(currentPath).parent
                 if (activeCategory == null && parent != null && currentPath != rootPath && parent.startsWith(rootPath)) {
@@ -398,7 +440,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             ) {
                 AnimatedVisibility(visible = screen != Screen.HOME, enter = fadeIn(LiquidPhysics.morphSpring(reducedMotion)) + scaleIn(LiquidPhysics.tactileSpring(reducedMotion)), exit = fadeOut() + scaleOut()) {
                     IconBtn(Icons.Rounded.ArrowBackIosNew, colors, darkMode, glassMode) {
-                        if (screen == Screen.VAULT || screen == Screen.TRASH) goHome()
+                        if (screen == Screen.VAULT || screen == Screen.TRASH || screen == Screen.CLEANUP) goHome()
                         else {
                             val parent = File(currentPath).parent
                             if (activeCategory == null && parent != null && currentPath != rootPath && parent.startsWith(rootPath)) openDir(parent)
@@ -413,6 +455,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         Screen.BROWSER -> browserTitle
                         Screen.TRASH -> "Recycle Bin"
                         Screen.VAULT -> "Private Vault"
+                        Screen.CLEANUP -> "Storage Cleanup"
                     },
                     color = colors.text,
                     fontSize = 20.sp,
@@ -421,7 +464,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                IconBtn(if (gridView) Icons.Rounded.ViewList else Icons.Rounded.GridView, colors, darkMode, glassMode) {
+                IconBtn(if (gridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView, colors, darkMode, glassMode) {
                     gridView = !gridView
                     prefs.edit().putBoolean("grid", gridView).apply()
                     if (gridView) { showGridSlider = true; gridSliderTick++ } else showGridSlider = false
@@ -499,6 +542,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         onOpenCategory = { cat, title -> openCategory(cat, title) },
                         onOpenVault = { triggerVaultEntry() },
                         onOpenTrash = { openTrash() },
+                        onOpenCleanup = { openCleanup() },
                         onTapRecent = { openSmart(it, recentFiles) }
                     )
                     Screen.BROWSER -> BrowserView(
@@ -549,6 +593,14 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                                     res.onSuccess { toast("Created ${it.name}"); if (activeCategory == null) openDir(currentPath, browserTitle) }
                                         .onFailure { toast(it.message ?: "ZIP failed") }
                                 }
+                                "unzip" -> scope.launch {
+                                    val base = entry.name.substringBeforeLast('.')
+                                    val outDir = File(entry.path).parentFile ?: File(rootPath)
+                                    toast("Extracting...")
+                                    val res = withContext(Dispatchers.IO) { FileActions.extractZip(entry.path, File(outDir, base)) }
+                                    res.onSuccess { toast("Extracted to ${it.name}"); if (activeCategory == null) openDir(currentPath, browserTitle) }
+                                        .onFailure { toast(it.message ?: "Extract failed") }
+                                }
                                 "vault" -> hideInVault(listOf(entry.path))
                                 "copy" -> { clipMode = "copy"; clipPaths = listOf(entry.path); toast("Tap Paste in destination") }
                                 "move" -> { clipMode = "move"; clipPaths = listOf(entry.path); toast("Tap Paste in destination") }
@@ -559,7 +611,8 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                                     val r = withContext(Dispatchers.IO) { RustCore.moveToTrash(entry.path) }
                                     deletingPaths = deletingPaths - entry.path
                                     if (r.startsWith("OK")) {
-                                        toast("Moved to Recycle Bin"); refreshStats()
+                                        undoTrashLabel = entry.name; undoTick++
+                                        refreshStats(forceBreakdown = true)
                                         if (activeCategory != null) openCategory(activeCategory!!, browserTitle) else openDir(currentPath, browserTitle)
                                     } else toast(r.removePrefix("ERR:"))
                                 }
@@ -613,6 +666,22 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                             scope.launch {
                                 withContext(Dispatchers.IO) { vault.delete(id) }
                                 toast("Deleted from Vault"); vaultItems = vault.listItems(); refreshStats()
+                            }
+                        }
+                    )
+                    Screen.CLEANUP -> CleanupView(
+                        colors = colors,
+                        report = cleanupReport,
+                        loading = cleanupLoading,
+                        onRescan = { openCleanup() },
+                        onTrash = { entry ->
+                            scope.launch {
+                                val r = withContext(Dispatchers.IO) { RustCore.moveToTrash(entry.path) }
+                                if (r.startsWith("OK")) {
+                                    undoTrashLabel = entry.name; undoTick++
+                                    refreshStats(forceBreakdown = true)
+                                    openCleanup()
+                                } else toast(r.removePrefix("ERR:"))
                             }
                         }
                     )
@@ -711,6 +780,40 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF74F2C6), contentColor = Color(0xFF0B2E27))
                 ) { Text("Paste", fontWeight = FontWeight.Bold) }
+            }
+        }
+
+        // Floating Undo Delete Pill
+        AnimatedVisibility(
+            visible = undoTrashLabel != null && !selectMode && clipMode == null,
+            enter = slideInVertically(LiquidPhysics.morphSpring(reducedMotion)) { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 86.dp, start = 18.dp, end = 18.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xF01C1936))
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Trashed: ${undoTrashLabel ?: ""}", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Button(
+                    onClick = {
+                        undoTrashLabel = null
+                        scope.launch {
+                            val latest = withContext(Dispatchers.IO) { RustCore.parseTrash(RustCore.listTrash()).firstOrNull() }
+                            if (latest != null) {
+                                withContext(Dispatchers.IO) { RustCore.restoreFromTrash(latest.id) }
+                                toast("Restored ${latest.name}")
+                                refreshStats(forceBreakdown = true)
+                                if (screen == Screen.BROWSER) {
+                                    if (activeCategory != null) openCategory(activeCategory!!, browserTitle) else openDir(currentPath, browserTitle)
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF74F2C6), contentColor = Color(0xFF0B2E27))
+                ) { Text("Undo", fontWeight = FontWeight.ExtraBold) }
             }
         }
 
@@ -861,7 +964,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Check for Updates", color = colors.text, fontWeight = FontWeight.Bold)
-                        Text("Rustfiles v2.3.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
+                        Text("Rustfiles v2.4.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
                     }
                     Text(updateStatus, color = colors.accent.p1, fontWeight = FontWeight.Bold)
                 }
@@ -1203,6 +1306,7 @@ private fun HomeView(
     onOpenCategory: (String, String) -> Unit,
     onOpenVault: () -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenCleanup: () -> Unit,
     onTapRecent: (FileEntry) -> Unit
 ) {
     val total = storage.totalBytes.coerceAtLeast(1L).toFloat()
@@ -1285,6 +1389,9 @@ private fun HomeView(
         }
         item {
             QuickCard("Recycle Bin", "Restore or permanently delete", "$trashCount items", Icons.Rounded.DeleteOutline, Color(0xFFF43F5E), colors, onOpenTrash)
+        }
+        item {
+            QuickCard("Storage Cleanup", "Large files, empty folders & duplicates", "Scan", Icons.Rounded.CleaningServices, Color(0xFF10B981), colors, onOpenCleanup)
         }
         if (showRecents && recents.isNotEmpty()) {
             item {
@@ -1663,18 +1770,91 @@ private fun FileGridCard(
 @Composable
 private fun AnchoredFileMenu(expanded: Boolean, entry: FileEntry, onDismiss: () -> Unit, onAction: (String) -> Unit) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(text = { Text("Open") }, leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) }, onClick = { onAction("open") })
+        DropdownMenuItem(text = { Text("Open") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) }, onClick = { onAction("open") })
         if (!entry.isDir) {
-            DropdownMenuItem(text = { Text("Open With") }, leadingIcon = { Icon(Icons.Rounded.Launch, null) }, onClick = { onAction("openWith") })
+            DropdownMenuItem(text = { Text("Open With") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Launch, null) }, onClick = { onAction("openWith") })
             DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Rounded.Share, null) }, onClick = { onAction("share") })
             DropdownMenuItem(text = { Text("Move to Vault") }, leadingIcon = { Icon(Icons.Rounded.Lock, null) }, onClick = { onAction("vault") })
+            if (entry.ext.equals("zip", ignoreCase = true)) {
+                DropdownMenuItem(text = { Text("Extract ZIP") }, leadingIcon = { Icon(Icons.Rounded.Unarchive, null) }, onClick = { onAction("unzip") })
+            }
         }
         DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) }, onClick = { onAction("rename") })
         DropdownMenuItem(text = { Text("Compress (ZIP)") }, leadingIcon = { Icon(Icons.Rounded.FolderZip, null) }, onClick = { onAction("zip") })
         DropdownMenuItem(text = { Text("Copy") }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) }, onClick = { onAction("copy") })
-        DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.Rounded.DriveFileMove, null) }, onClick = { onAction("move") })
+        DropdownMenuItem(text = { Text("Move") }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) }, onClick = { onAction("move") })
         DropdownMenuItem(text = { Text("Details") }, leadingIcon = { Icon(Icons.Rounded.Info, null) }, onClick = { onAction("details") })
         DropdownMenuItem(text = { Text("Recycle Bin", color = Color(0xFFF43F5E)) }, leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = Color(0xFFF43F5E)) }, onClick = { onAction("trash") })
+    }
+}
+
+@Composable
+private fun CleanupView(
+    colors: RfColors,
+    report: CleanupReport?,
+    loading: Boolean,
+    onRescan: () -> Unit,
+    onTrash: (FileEntry) -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (report != null) "Reclaimable: ${fmtSize(report.reclaimableBytes)}" else "Scanning storage...",
+                color = colors.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+            )
+            SmallPill("Rescan", colors, onRescan)
+        }
+        if (loading || report == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = colors.accent.p1) }
+        } else {
+            LazyColumn(contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                item {
+                    Text("Large Files (>50 MB) • ${report.largeFiles.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                }
+                if (report.largeFiles.isEmpty()) item { Text("None found", color = colors.muted, fontSize = 12.sp) }
+                items(report.largeFiles, key = { "lf_${it.path}" }) { e ->
+                    Row(Modifier.fillMaxWidth().liquidGlass(colors, colors.isDark, true, RoundedCornerShape(16.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        EntryThumb(e, Modifier.size(40.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(e.name, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(fmtSize(e.size), color = colors.muted, fontSize = 11.sp)
+                        }
+                        TextButton(onClick = { onTrash(e) }) { Text("Trash", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) }
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Duplicate Groups • ${report.duplicateGroups.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                }
+                if (report.duplicateGroups.isEmpty()) item { Text("No duplicates detected", color = colors.muted, fontSize = 12.sp) }
+                items(report.duplicateGroups.size) { idx ->
+                    val group = report.duplicateGroups[idx]
+                    Column(Modifier.fillMaxWidth().liquidGlass(colors, colors.isDark, true, RoundedCornerShape(16.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${group.size}× copies • ${fmtSize(group.firstOrNull()?.size ?: 0)}", color = colors.accent.p1, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        group.forEachIndexed { gi, f ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(f.name, color = colors.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                if (gi > 0) TextButton(onClick = { onTrash(f) }) { Text("Remove", color = Color(0xFFF43F5E), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Empty Folders • ${report.emptyDirs.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                }
+                if (report.emptyDirs.isEmpty()) item { Text("No empty folders", color = colors.muted, fontSize = 12.sp) }
+                items(report.emptyDirs, key = { "ed_${it.path}" }) { d ->
+                    Row(Modifier.fillMaxWidth().liquidGlass(colors, colors.isDark, true, RoundedCornerShape(16.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.FolderOpen, null, tint = colors.muted)
+                        Spacer(Modifier.width(10.dp))
+                        Text(d.name, color = colors.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { onTrash(d) }) { Text("Trash", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1762,7 +1942,15 @@ private fun UniversalPagerViewer(
                     var scale by remember { mutableFloatStateOf(1f) }
                     var offset by remember { mutableStateOf(Offset.Zero) }
                     LaunchedEffect(item.path) {
-                        bmp = withContext(Dispatchers.IO) { runCatching { android.graphics.BitmapFactory.decodeFile(item.path) }.getOrNull() }
+                        bmp = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                android.graphics.BitmapFactory.decodeFile(item.path, bounds)
+                                val sample = (maxOf(bounds.outWidth, bounds.outHeight) / 1600).coerceAtLeast(1)
+                                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                                android.graphics.BitmapFactory.decodeFile(item.path, opts)
+                            }.getOrNull()
+                        }
                     }
                     Box(
                         Modifier.fillMaxSize()
@@ -1888,7 +2076,7 @@ private fun UniversalPagerViewer(
                             Text("${ext.uppercase().ifEmpty { "FILE" }} • ${fmtSize(item.size)}", color = Color(0xFFB4B0D6), fontSize = 12.5.sp)
                             Spacer(Modifier.height(18.dp))
                             Button(onClick = { onOpenExternal(item) }) {
-                                Icon(Icons.Rounded.OpenInNew, null); Spacer(Modifier.width(6.dp)); Text("Open With App")
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, null); Spacer(Modifier.width(6.dp)); Text("Open With App")
                             }
                         }
                     }
