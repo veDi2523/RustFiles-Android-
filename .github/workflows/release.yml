@@ -54,35 +54,25 @@ jobs:
           fi
           cargo binstall tauri-cli --version "^2" --no-confirm || cargo install tauri-cli --version "^2" --locked
 
-      - name: Configure release signing (uses secrets or ephemeral fallback)
+      - name: Configure release signing
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > src-tauri/gen/android/app/zomo-release.jks
-            cat > src-tauri/gen/android/keystore.properties <<EOF
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing signing secrets! Generating a random key would break in-place APK updates ('App not installed')."
+            echo "Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > src-tauri/gen/android/app/zomo-release.jks
+          cat > src-tauri/gen/android/keystore.properties <<EOF
           storeFile=zomo-release.jks
           storePassword=$KEYSTORE_PASSWORD
           keyAlias=$KEY_ALIAS
           keyPassword=$KEY_PASSWORD
           EOF
-          else
-            echo "No signing secrets found; generating ephemeral signing keystore for optimized release APK (~5 MB)."
-            keytool -genkeypair -v \
-              -keystore src-tauri/gen/android/app/zomo-release.jks \
-              -alias rustfiles -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "rustfiles-ci" -keypass "rustfiles-ci" \
-              -dname "CN=Rustfiles, OU=Mobile, O=Rustfiles, L=CI, ST=CI, C=US"
-            cat > src-tauri/gen/android/keystore.properties <<EOF
-          storeFile=zomo-release.jks
-          storePassword=rustfiles-ci
-          keyAlias=rustfiles
-          keyPassword=rustfiles-ci
-          EOF
-          fi
 
       - name: Build arm64 release APK
         run: |
