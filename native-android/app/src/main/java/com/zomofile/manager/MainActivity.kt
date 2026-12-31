@@ -92,13 +92,34 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        preferHighRefreshRate()
         vault = VaultManager(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
             FileActions.openAllFilesSettings(this)
         }
         setContent {
-            RustfilesApp(activity = this, vault = vault, autoLockSignal = autoLockSignal.intValue)
+            val reduced = rememberReducedMotion()
+            CompositionLocalProvider(LocalReducedMotion provides reduced) {
+                RustfilesApp(activity = this, vault = vault, autoLockSignal = autoLockSignal.intValue)
+            }
         }
+    }
+
+    private fun preferHighRefreshRate() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val curDisplay = display ?: return
+                val curMode = curDisplay.mode
+                val best = curDisplay.supportedModes
+                    .filter { it.physicalWidth == curMode.physicalWidth && it.physicalHeight == curMode.physicalHeight }
+                    .maxByOrNull { it.refreshRate }
+                if (best != null && best.refreshRate > 60f) {
+                    window.attributes = window.attributes.apply {
+                        preferredDisplayModeId = best.modeId
+                    }
+                }
+            }
+        } catch (_: Exception) { }
     }
 
     override fun onStop() {
@@ -363,15 +384,10 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     }
 
     // Root Layout
+    val reducedMotion = LocalReducedMotion.current
     Box(Modifier.fillMaxSize().background(colors.bg)) {
-        // Liquid Ambient Orbs for Frosted Glass
-        if (glassMode) {
-            Box(Modifier.fillMaxSize().blur(65.dp)) {
-                Box(Modifier.size(260.dp).offset((-50).dp, (-40).dp).clip(CircleShape).background(colors.accent.p1.copy(alpha = 0.45f)))
-                Box(Modifier.size(240.dp).align(Alignment.CenterEnd).offset(60.dp, 0.dp).clip(CircleShape).background(Color(0xFF2DD4BF).copy(alpha = 0.35f)))
-                Box(Modifier.size(240.dp).align(Alignment.BottomStart).offset(20.dp, 50.dp).clip(CircleShape).background(Color(0xFFF472B6).copy(alpha = 0.32f)))
-            }
-        }
+        // GPU-accelerated drifting iridescent ambient orbs (60/90/120 Hz)
+        LiquidGlassAmbientBackground(colors = colors, darkMode = darkMode, enabled = glassMode)
 
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             // Top Bar
@@ -379,8 +395,8 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AnimatedVisibility(visible = screen != Screen.HOME, enter = fadeIn() + scaleIn(bouncySpring()), exit = fadeOut() + scaleOut()) {
-                    IconBtn(Icons.Rounded.ArrowBackIosNew, colors) {
+                AnimatedVisibility(visible = screen != Screen.HOME, enter = fadeIn(LiquidPhysics.morphSpring(reducedMotion)) + scaleIn(LiquidPhysics.tactileSpring(reducedMotion)), exit = fadeOut() + scaleOut()) {
+                    IconBtn(Icons.Rounded.ArrowBackIosNew, colors, darkMode, glassMode) {
                         if (screen == Screen.VAULT || screen == Screen.TRASH) goHome()
                         else {
                             val parent = File(currentPath).parent
@@ -404,39 +420,54 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                IconBtn(if (gridView) Icons.Rounded.ViewList else Icons.Rounded.GridView, colors) {
+                IconBtn(if (gridView) Icons.Rounded.ViewList else Icons.Rounded.GridView, colors, darkMode, glassMode) {
                     gridView = !gridView; prefs.edit().putBoolean("grid", gridView).apply()
                 }
                 Spacer(Modifier.width(8.dp))
-                IconBtn(Icons.Rounded.Search, colors) { searchOpen = !searchOpen }
+                IconBtn(if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, colors, darkMode, glassMode) {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) searchQuery = ""
+                }
             }
 
-            // Search Bar
-            AnimatedVisibility(visible = searchOpen) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { q ->
-                        searchQuery = q
-                        if (q.isNotBlank()) {
-                            screen = Screen.BROWSER; activeCategory = "search"; browserTitle = "Search: $q"
-                            scope.launch {
-                                browserItems = sortEntries(withContext(Dispatchers.IO) { RustCore.parseEntries(RustCore.searchFiles(q)) })
+            // Morphing Liquid Glass Search Bar
+            AnimatedVisibility(
+                visible = searchOpen,
+                enter = fadeIn(LiquidPhysics.morphSpring(reducedMotion)) + scaleIn(LiquidPhysics.morphSpring(reducedMotion), initialScale = 0.88f) + slideInVertically(LiquidPhysics.morphSpring(reducedMotion)) { -it / 2 },
+                exit = fadeOut() + scaleOut(targetScale = 0.92f) + slideOutVertically { -it / 2 }
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(18.dp), elevation = 8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { q ->
+                            searchQuery = q
+                            if (q.isNotBlank()) {
+                                screen = Screen.BROWSER; activeCategory = "search"; browserTitle = "Search: $q"
+                                scope.launch {
+                                    browserItems = sortEntries(withContext(Dispatchers.IO) { RustCore.parseEntries(RustCore.searchFiles(q)) })
+                                }
                             }
-                        }
-                    },
-                    placeholder = { Text("Search files & folders...", color = colors.muted) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = colors.surface,
-                        unfocusedContainerColor = colors.surface,
-                        focusedBorderColor = colors.accent.p1,
-                        unfocusedBorderColor = colors.border,
-                        focusedTextColor = colors.text,
-                        unfocusedTextColor = colors.text
+                        },
+                        placeholder = { Text("Search files & folders...", color = colors.muted) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.accent.p1) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedTextColor = colors.text,
+                            unfocusedTextColor = colors.text
+                        )
                     )
-                )
+                }
             }
 
             // Animated Screen Morph Content
@@ -647,9 +678,11 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             }
         }
 
-        // Gliding Morph Floating Bottom Navigation Bar
+        // Gliding Morph Floating Liquid Glass Bottom Navigation Bar
         FloatingBottomNav(
             colors = colors,
+            darkMode = darkMode,
+            glassMode = glassMode,
             activeIndex = when (screen) { Screen.HOME -> 0; Screen.BROWSER -> 1; else -> 0 },
             onHome = { goHome() },
             onFiles = { openDir(rootPath, "Storage") },
@@ -976,16 +1009,15 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
 }
 
 @Composable
-private fun IconBtn(icon: ImageVector, colors: RfColors, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(13.dp),
-        color = colors.surface,
-        modifier = Modifier.size(40.dp).border(1.dp, colors.border, RoundedCornerShape(13.dp))
+private fun IconBtn(icon: ImageVector, colors: RfColors, darkMode: Boolean = false, glassMode: Boolean = false, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .liquidPress(onClick = onClick, pressScaleX = 0.86f, pressScaleY = 0.84f)
+            .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(14.dp), elevation = 6.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = colors.text, modifier = Modifier.size(20.dp))
-        }
+        Icon(icon, null, tint = colors.text, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -1014,6 +1046,8 @@ private fun ToggleRow(title: String, sub: String, checked: Boolean, colors: RfCo
 @Composable
 private fun FloatingBottomNav(
     colors: RfColors,
+    darkMode: Boolean,
+    glassMode: Boolean,
     activeIndex: Int,
     onHome: () -> Unit,
     onFiles: () -> Unit,
@@ -1021,22 +1055,29 @@ private fun FloatingBottomNav(
     onSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth().height(64.dp),
-        shape = RoundedCornerShape(24.dp),
-        color = colors.navBg,
-        shadowElevation = 10.dp
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(66.dp)
+            .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(26.dp), elevation = 18.dp)
     ) {
-        Row(Modifier.fillMaxSize().border(1.dp, colors.border, RoundedCornerShape(24.dp)), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
             NavIcon(Icons.Rounded.Home, activeIndex == 0, colors, onHome)
             NavIcon(Icons.Rounded.Folder, activeIndex == 1, colors, onFiles)
-            Surface(
-                onClick = onCreate,
-                shape = RoundedCornerShape(16.dp),
-                color = Color.Transparent,
-                modifier = Modifier.size(46.dp).background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p3)), RoundedCornerShape(16.dp))
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .liquidPress(onClick = onCreate, pressScaleX = 0.82f, pressScaleY = 0.88f)
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p3)))
+                    .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(17.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(26.dp)) }
+                Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(27.dp))
             }
             NavIcon(Icons.Rounded.Settings, false, colors, onSettings)
         }
@@ -1097,9 +1138,13 @@ private fun HomeView(
         }
         item {
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
+                Modifier
+                    .fillMaxWidth()
+                    .liquidPress(onClick = onOpenStorage, pressScaleX = 0.96f, pressScaleY = 0.94f)
+                    .clip(RoundedCornerShape(28.dp))
                     .background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p2, colors.accent.p3)))
-                    .clickable { onOpenStorage() }.padding(20.dp)
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(28.dp))
+                    .padding(20.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(50.dp).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(Color(0xFFF9A8D4), Color(0xFFEC4899)))), contentAlignment = Alignment.Center) {
@@ -1166,11 +1211,15 @@ private fun HomeView(
 
 @Composable
 private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon: ImageVector, tint: Color, colors: RfColors, modifier: Modifier, onClick: () -> Unit) {
-    val sweep by animateFloatAsState(fraction * 360f, bouncySpring(), label = "ring")
+    val reduced = LocalReducedMotion.current
+    val sweep by animateFloatAsState(fraction * 360f, LiquidPhysics.morphSpring(reduced), label = "ring")
     val pct = (fraction * 100).toInt()
+    val isDark = colors.bg.red < 0.2f
     Row(
-        modifier.clip(RoundedCornerShape(20.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick).padding(11.dp),
+        modifier
+            .liquidPress(onClick = onClick, pressScaleX = 0.93f, pressScaleY = 0.90f)
+            .liquidGlass(colors, isDark, glassMode = true, shape = RoundedCornerShape(22.dp), elevation = 8.dp)
+            .padding(11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(tint.copy(alpha = 0.9f)), contentAlignment = Alignment.Center) {
@@ -1194,9 +1243,13 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
 
 @Composable
 private fun QuickCard(title: String, sub: String, badge: String, icon: ImageVector, tint: Color, colors: RfColors, onClick: () -> Unit) {
+    val isDark = colors.bg.red < 0.2f
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick).padding(12.dp),
+        Modifier
+            .fillMaxWidth()
+            .liquidPress(onClick = onClick, pressScaleX = 0.95f, pressScaleY = 0.92f)
+            .liquidGlass(colors, isDark, glassMode = true, shape = RoundedCornerShape(20.dp), elevation = 8.dp)
+            .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(tint), contentAlignment = Alignment.Center) {
@@ -1397,11 +1450,20 @@ private fun FileRowCard(
     onAction: (String, FileEntry) -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val isDark = colors.bg.red < 0.2f
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(if (selected) colors.accent.p1.copy(alpha = 0.14f) else colors.surface)
-            .border(1.dp, if (selected) colors.accent.p1 else colors.border, RoundedCornerShape(18.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(10.dp),
+        Modifier
+            .fillMaxWidth()
+            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.96f, pressScaleY = 0.93f)
+            .liquidGlass(
+                colors = colors,
+                darkMode = isDark,
+                glassMode = true,
+                shape = RoundedCornerShape(20.dp),
+                elevation = if (selected) 10.dp else 5.dp,
+                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.20f) else null
+            )
+            .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectMode) {
@@ -1437,11 +1499,20 @@ private fun FileGridCard(
     onAction: (String, FileEntry) -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val isDark = colors.bg.red < 0.2f
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(if (selected) colors.accent.p1.copy(alpha = 0.14f) else colors.surface)
-            .border(1.dp, if (selected) colors.accent.p1 else colors.border, RoundedCornerShape(18.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(7.dp),
+        Modifier
+            .fillMaxWidth()
+            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.93f, pressScaleY = 0.90f)
+            .liquidGlass(
+                colors = colors,
+                darkMode = isDark,
+                glassMode = true,
+                shape = RoundedCornerShape(20.dp),
+                elevation = if (selected) 10.dp else 5.dp,
+                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.20f) else null
+            )
+            .padding(7.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.08f)) {

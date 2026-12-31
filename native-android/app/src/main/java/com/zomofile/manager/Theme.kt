@@ -47,5 +47,5 @@ fun rfColors(dark: Boolean, glass: Boolean, accent: AccentPalette): RfColors = w
     )
 }
 
-fun <T> bouncySpring() = spring<T>(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
-fun <T> snappySpring() = spring<T>(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
+fun <T> bouncySpring() = LiquidPhysics.elasticBounce<T>()
+fun <T> snappySpring() = LiquidPhysics.morphSpring<T>()
