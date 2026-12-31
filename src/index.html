@@ -1299,6 +1299,14 @@
       <div><strong style="font-size:14px;display:block;">All Files Access</strong><span style="font-size:12px;color:var(--muted);">Open Android storage permission settings</span></div>
       <span style="color:var(--purple-1);font-weight:800;">›</span>
     </div>
+    <div class="toggle-row">
+      <div><strong style="font-size:14px;display:block;">Biometric Vault Unlock</strong><span style="font-size:12px;color:var(--muted);">Use fingerprint, face, or device PIN</span></div>
+      <div class="switch" id="bioSwitch" onclick="toggleBiometricSetting()"></div>
+    </div>
+    <div class="toggle-row" style="cursor:pointer;" onclick="checkAppUpdate()">
+      <div><strong style="font-size:14px;display:block;">Check for Updates</strong><span id="appVersionSub" style="font-size:12px;color:var(--muted);">Fetch latest build from GitHub</span></div>
+      <span style="color:var(--purple-1);font-weight:800;" id="updateBadge">Check ›</span>
+    </div>
     <button class="mint-btn" style="width:100%;margin-top:16px;padding:13px;" onclick="closeSheets()">Done</button>
   </div>
 </div>
@@ -1359,7 +1367,24 @@
       <button class="cancel-btn" onclick="closeSheets()">Cancel</button>
       <button class="create-btn" onclick="submitVaultUnlock()">Unlock</button>
     </div>
+    <button class="mint-btn" id="bioUnlockBtn" style="display:none;width:100%;margin-top:10px;padding:12px;background:rgba(255,255,255,0.2);color:#fff;box-shadow:none;" onclick="triggerBiometricUnlock()">🔐 Unlock with Biometrics</button>
     <button class="text-link-light" onclick="openVaultReset()">Forgot password? Reset via email</button>
+  </div>
+</div>
+
+<!-- Update Available Sheet -->
+<div class="backdrop" id="updateBackdrop" onclick="if(event.target===this)closeSheets()">
+  <div class="folder-sheet">
+    <div class="sheet-crest">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v12M7 10l5 5 5-5M5 20h14"/></svg>
+    </div>
+    <h3 id="updateTitle" style="font-size:17px;font-weight:800;margin:10px 0 4px;">Update Available</h3>
+    <p id="updateSub" style="font-size:12px;opacity:.9;margin-bottom:10px;"></p>
+    <div id="updateNotes" style="font-size:11.5px;text-align:left;background:rgba(255,255,255,0.14);border-radius:12px;padding:10px 12px;max-height:110px;overflow-y:auto;margin-bottom:14px;white-space:pre-wrap;"></div>
+    <div class="sheet-actions">
+      <button class="cancel-btn" onclick="closeSheets()">Later</button>
+      <button class="create-btn" id="updateInstallBtn" onclick="startUpdateDownload()">Download &amp; Install</button>
+    </div>
   </div>
 </div>
 
@@ -1411,6 +1436,8 @@
   let inBrowser = false;
   let inTrash = false;
   let inVault = false;
+  let viewerIsVault = false;
+  let latestUpdateInfo = null;
   let lastRecoveryCode = "";
   let pendingVaultPaths = null;
   let activeCategory = null;
@@ -1520,7 +1547,7 @@
   /* Hardware Back Button Hook */
   window.__zomoBack = () => {
     if (document.getElementById("viewer").classList.contains("open")) { closeViewer(); return true; }
-    if (["folderBackdrop","renameBackdrop","actionBackdrop","detailsBackdrop","settingsBackdrop","sortBackdrop","vaultSetupBackdrop","vaultCodeBackdrop","vaultUnlockBackdrop","vaultResetBackdrop"].some(id => document.getElementById(id).classList.contains("open"))) {
+    if (["folderBackdrop","renameBackdrop","actionBackdrop","detailsBackdrop","settingsBackdrop","sortBackdrop","vaultSetupBackdrop","vaultCodeBackdrop","vaultUnlockBackdrop","vaultResetBackdrop","updateBackdrop"].some(id => document.getElementById(id).classList.contains("open"))) {
       closeSheets(); return true;
     }
     if (document.getElementById("searchWrap").classList.contains("open")) {
@@ -1837,6 +1864,10 @@
     body.innerHTML = "";
     body.ontouchstart = null; body.ontouchmove = null; body.ontouchend = null;
     document.getElementById("galleryCounter").style.display = "none";
+    if (viewerIsVault) {
+      viewerIsVault = false;
+      if (androidBridge?.vaultClearPreviews) androidBridge.vaultClearPreviews();
+    }
   }
   function openActiveWithApp() {
     if (!activeItem) return;
@@ -2271,7 +2302,128 @@
     } catch (e) { toast(String(e)); }
   }
 
-  /* ===== 128-bit AES-GCM Private Vault UI ===== */
+  /* ===== 128-bit AES-GCM Private Vault UI + Biometric + Auto-Lock ===== */
+  window.__zomoVaultAutoLocked = () => {
+    if (inVault) {
+      inVault = false;
+      closeViewer();
+      setHeaderMode(false, "Rustfiles");
+      refreshVaultBadge();
+      toast("Vault auto-locked");
+    } else {
+      refreshVaultBadge();
+    }
+  };
+  window.__zomoBioCb = (res) => {
+    if (res === "OK") {
+      closeSheets();
+      refreshVaultBadge();
+      if (pendingVaultPaths && pendingVaultPaths.length) {
+        const toHide = pendingVaultPaths;
+        pendingVaultPaths = null;
+        hideInVault(toHide);
+      } else {
+        openVaultBrowser();
+      }
+    } else {
+      toast((res || "Biometric failed").replace(/^ERR:/, ""));
+    }
+  };
+  function getBioStatus() {
+    if (!androidBridge?.biometricStatus) return { available: false, enabled: false };
+    try { return JSON.parse(androidBridge.biometricStatus()); } catch (_) { return { available: false, enabled: false }; }
+  }
+  function refreshBioUI() {
+    const bio = getBioStatus();
+    const sw = document.getElementById("bioSwitch");
+    if (sw) sw.classList.toggle("on", !!bio.enabled);
+    const btn = document.getElementById("bioUnlockBtn");
+    if (btn) btn.style.display = (bio.available && bio.enabled) ? "block" : "none";
+  }
+  function toggleBiometricSetting() {
+    if (!androidBridge?.vaultSetBiometric) return toast("Biometrics available on Android APK");
+    const st = getVaultStatus();
+    const bio = getBioStatus();
+    if (!bio.available) return toast("No biometric or screen lock set up on device");
+    if (!st.setup) return toast("Set up Private Vault first");
+    if (!bio.enabled && !st.unlocked) {
+      toast("Unlock Vault first to enable biometrics");
+      closeSheets();
+      openVaultEntry();
+      return;
+    }
+    const res = androidBridge.vaultSetBiometric(!bio.enabled);
+    if (res === "OK") {
+      refreshBioUI();
+      toast(!bio.enabled ? "Biometric unlock enabled" : "Biometric unlock disabled");
+    } else {
+      toast((res || "Failed").replace(/^ERR:/, ""));
+    }
+  }
+  function triggerBiometricUnlock() {
+    if (androidBridge?.vaultUnlockWithBiometric) androidBridge.vaultUnlockWithBiometric();
+  }
+  function autoLockVaultIfLeaving() {
+    if (inVault) {
+      if (androidBridge?.vaultLock) androidBridge.vaultLock();
+      inVault = false;
+      viewerIsVault = false;
+      refreshVaultBadge();
+    }
+  }
+
+  /* ===== GitHub In-App Updater ===== */
+  window.__zomoUpdateCb = (info) => {
+    const badge = document.getElementById("updateBadge");
+    const sub = document.getElementById("appVersionSub");
+    if (sub && info.currentVersion) sub.textContent = `Installed: v${info.currentVersion}`;
+    if (!info || !info.ok) {
+      if (badge) badge.textContent = "Retry ›";
+      toast(info?.error || "Could not check for updates");
+      return;
+    }
+    latestUpdateInfo = info;
+    if (info.hasUpdate) {
+      if (badge) badge.textContent = `v${info.latestVersion} ›`;
+      closeSheets();
+      document.getElementById("updateTitle").textContent = `Update to ${info.latestTag || "v" + info.latestVersion}`;
+      const sizeStr = info.apkSize ? ` • ${fmtSize(info.apkSize)}` : "";
+      document.getElementById("updateSub").textContent = `Current: v${info.currentVersion} → New: v${info.latestVersion}${sizeStr}`;
+      document.getElementById("updateNotes").textContent = info.notes || "Latest release build from GitHub.";
+      document.getElementById("updateInstallBtn").textContent = "Download & Install";
+      document.getElementById("updateBackdrop").classList.add("open");
+    } else {
+      if (badge) badge.textContent = "Up to date";
+      toast(`You're on the latest version (v${info.currentVersion})`);
+    }
+  };
+  window.__zomoUpdateDlCb = (res) => {
+    const btn = document.getElementById("updateInstallBtn");
+    if (btn) btn.textContent = "Download & Install";
+    if (res === "OK") {
+      closeSheets();
+      toast("Opening installer...");
+    } else if (res === "PERMISSION") {
+      toast("Allow unknown app installs, then tap Download again");
+    } else {
+      toast((res || "Download failed").replace(/^ERR:/, ""));
+    }
+  };
+  function checkAppUpdate() {
+    if (!androidBridge?.checkForUpdate) return toast("In-app updater available on Android APK");
+    const badge = document.getElementById("updateBadge");
+    if (badge) badge.textContent = "Checking...";
+    androidBridge.checkForUpdate();
+  }
+  function startUpdateDownload() {
+    if (!latestUpdateInfo) return;
+    if (latestUpdateInfo.apkUrl && androidBridge?.downloadAndInstallUpdate) {
+      document.getElementById("updateInstallBtn").textContent = "Downloading...";
+      androidBridge.downloadAndInstallUpdate(latestUpdateInfo.apkUrl);
+    } else if (latestUpdateInfo.releaseUrl && androidBridge?.openExternalUrl) {
+      androidBridge.openExternalUrl(latestUpdateInfo.releaseUrl);
+    }
+  }
   function getVaultStatus() {
     if (!androidBridge?.vaultStatus) return { setup: false, unlocked: false, maskedEmail: "", count: 0 };
     try { return JSON.parse(androidBridge.vaultStatus()); } catch (_) { return { setup: false, unlocked: false, maskedEmail: "", count: 0 }; }
@@ -2294,8 +2446,14 @@
     } else if (!st.unlocked) {
       document.getElementById("vaultUnlockPw").value = "";
       document.getElementById("vaultUnlockSub").textContent = st.maskedEmail ? `Recovery: ${st.maskedEmail}` : "Enter your password to decrypt";
+      refreshBioUI();
       document.getElementById("vaultUnlockBackdrop").classList.add("open");
-      setTimeout(() => document.getElementById("vaultUnlockPw").focus(), 120);
+      const bio = getBioStatus();
+      if (bio.available && bio.enabled) {
+        setTimeout(() => triggerBiometricUnlock(), 180);
+      } else {
+        setTimeout(() => document.getElementById("vaultUnlockPw").focus(), 120);
+      }
     } else {
       openVaultBrowser();
     }
@@ -2427,8 +2585,8 @@
       return;
     }
     el.innerHTML = entries.map((e, i) => `
-      <div class="row card" style="animation-delay:${Math.min(i,10)*18}ms" onclick="vaultPreview('${e.id.replace(/'/g,"\\'")}')">
-        <div class="thumb-wrap vault-lock-ico">${iconSvg({ is_dir: false, ext: e.ext || "" })}</div>
+      <div class="row card" style="animation-delay:${Math.min(i,10)*18}ms" onclick="vaultPreview('${e.id.replace(/'/g,"\\'")}', '${escHtml(e.name).replace(/'/g,"\\'")}', '${escHtml((e.ext || "").toLowerCase())}', ${e.size || 0})">
+        <div class="thumb-wrap vault-lock-ico" data-vid="${escHtml(e.id)}" data-vext="${escHtml((e.ext || "").toLowerCase())}">${iconSvg({ is_dir: false, ext: e.ext || "" })}</div>
         <div class="row-meta">
           <h4>${escHtml(e.name)}</h4>
           <p>AES-128 • ${escHtml((e.ext || "file").toUpperCase())} • ${fmtSize(e.size)}</p>
@@ -2438,10 +2596,79 @@
           <button class="mini-btn del" onclick="event.stopPropagation(); vaultDeleteItem('${e.id.replace(/'/g,"\\'")}')">Delete</button>
         </div>
       </div>`).join("");
+    if (androidBridge?.vaultGetThumbAsync) {
+      el.querySelectorAll(".thumb-wrap[data-vid]").forEach(wrap => {
+        const ext = wrap.dataset.vext || "";
+        if (!IMG_EXTS.has(ext)) return;
+        const cbId = `vt_${++thumbSeq}`;
+        thumbCallbacks[cbId] = (frames) => {
+          if (!frames || !frames.length || !document.body.contains(wrap)) return;
+          const img = document.createElement("img");
+          img.className = "thumb";
+          img.alt = "";
+          img.src = frames[0];
+          img.onload = () => img.classList.add("loaded");
+          wrap.appendChild(img);
+        };
+        androidBridge.vaultGetThumbAsync(wrap.dataset.vid, cbId);
+      });
+    }
   }
-  function vaultPreview(id) {
-    const res = androidBridge.vaultOpenPreview(id);
-    if (res && res !== "OK") toast(res.replace(/^ERR:/, ""));
+  async function vaultPreview(id, name, ext, size) {
+    if (!androidBridge?.vaultPreparePreview) {
+      const res = androidBridge.vaultOpenPreview(id);
+      if (res && res !== "OK") toast(res.replace(/^ERR:/, ""));
+      return;
+    }
+    const res = androidBridge.vaultPreparePreview(id);
+    if (!res || !res.startsWith("OK:")) {
+      toast((res || "Preview failed").replace(/^ERR:/, ""));
+      return;
+    }
+    const tempPath = res.slice(3);
+    const url = thumbUrl(tempPath);
+    const lowerExt = (ext || "").toLowerCase();
+    viewerIsVault = true;
+    activeItem = { name, path: tempPath, ext: lowerExt, size };
+    document.getElementById("galleryCounter").style.display = "none";
+
+    if (IMG_EXTS.has(lowerExt) && url) {
+      photoGallery = [{ name, path: tempPath, ext: lowerExt, size }];
+      document.getElementById("viewer").classList.add("open");
+      renderGalleryPhoto(0);
+      return;
+    }
+    if (VID_EXTS.has(lowerExt) && url) {
+      document.getElementById("viewerTitle").textContent = name;
+      document.getElementById("viewerBody").innerHTML = `<video controls autoplay playsinline src="${escHtml(url)}"></video>`;
+      document.getElementById("viewer").classList.add("open");
+      return;
+    }
+    if (AUD_EXTS.has(lowerExt) && url) {
+      document.getElementById("viewerTitle").textContent = name;
+      document.getElementById("viewerBody").innerHTML = `
+        <div class="audio-stage">
+          <div class="audio-disc"><svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div>
+          <h3 style="font-size:15px;word-break:break-word;margin-bottom:4px;">${escHtml(name)}</h3>
+          <p style="font-size:12px;opacity:.75;">${fmtSize(size)}</p>
+          <audio controls autoplay src="${escHtml(url)}"></audio>
+        </div>`;
+      document.getElementById("viewer").classList.add("open");
+      return;
+    }
+    if (TXT_EXTS.has(lowerExt)) {
+      try {
+        const text = await callRust("read_text_preview", { path: tempPath });
+        document.getElementById("viewerTitle").textContent = name;
+        document.getElementById("viewerBody").innerHTML = `<pre class="text-pre">${escHtml(text || "(Empty file)")}</pre>`;
+        document.getElementById("viewer").classList.add("open");
+        return;
+      } catch (e) { toast(String(e)); }
+    }
+    // PDF/DOC/APK/etc. -> open via FileProvider
+    viewerIsVault = false;
+    const extRes = androidBridge.vaultOpenPreview(id);
+    if (extRes && extRes !== "OK") toast(extRes.replace(/^ERR:/, ""));
   }
   function vaultRestoreItem(id) {
     const res = androidBridge.vaultRestore(id);
@@ -2544,6 +2771,7 @@
     if (gsw) gsw.classList.toggle("show", viewMode === "grid" && browser && !inTrash && !inVault);
   }
   async function openBrowser(path, title) {
+    autoLockVaultIfLeaving();
     inTrash = false; activeCategory = null; currentPath = path;
     setHeaderMode(true, title);
     renderBreadcrumbs();
@@ -2565,12 +2793,22 @@
     if (tab === "storage") openBrowser(currentPath, "Storage");
     else { activeCategory = "recents"; renderBreadcrumbs(); renderList("browserList", await callRust("scan_category", { category: "recents" })); }
   }
-  function goHome() { inTrash = false; inVault = false; activeCategory = null; pathStack = []; setHeaderMode(false, "Rustfiles"); loadHome(); }
+  function goHome() {
+    autoLockVaultIfLeaving();
+    inTrash = false; activeCategory = null; pathStack = []; setHeaderMode(false, "Rustfiles"); loadHome();
+  }
 
   /* Modals & Events */
-  function openSettings() { document.getElementById("settingsBackdrop").classList.add("open"); }
+  function openSettings() {
+    refreshBioUI();
+    if (androidBridge?.getAppVersion) {
+      const sub = document.getElementById("appVersionSub");
+      if (sub) sub.textContent = `Installed: v${androidBridge.getAppVersion()}`;
+    }
+    document.getElementById("settingsBackdrop").classList.add("open");
+  }
   function closeSheets() {
-    ["folderBackdrop","renameBackdrop","actionBackdrop","detailsBackdrop","settingsBackdrop","sortBackdrop","vaultSetupBackdrop","vaultCodeBackdrop","vaultUnlockBackdrop","vaultResetBackdrop"]
+    ["folderBackdrop","renameBackdrop","actionBackdrop","detailsBackdrop","settingsBackdrop","sortBackdrop","vaultSetupBackdrop","vaultCodeBackdrop","vaultUnlockBackdrop","vaultResetBackdrop","updateBackdrop"]
       .forEach(id => document.getElementById(id).classList.remove("open"));
   }
   document.getElementById("openRootCard").onclick = () => openBrowser(currentRoot, "Storage");

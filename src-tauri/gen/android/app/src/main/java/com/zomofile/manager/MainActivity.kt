@@ -17,6 +17,8 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
@@ -24,6 +26,9 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,6 +38,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
@@ -41,6 +49,8 @@ import java.util.zip.ZipOutputStream
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
 import javax.crypto.CipherOutputStream
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
@@ -51,7 +61,68 @@ class MainActivity : TauriActivity() {
   private var webViewRef: WebView? = null
   private val thumbPool = Executors.newFixedThreadPool(2)
   @Volatile private var unlockedDek: ByteArray? = null
+  @Volatile private var suppressAutoLockOnce: Boolean = false
   private val secureRandom = SecureRandom()
+  private val ioPool = Executors.newSingleThreadExecutor()
+  private val BIO_KEY_ALIAS = "rustfiles_vault_bio_key"
+
+  override fun onStop() {
+    super.onStop()
+    if (suppressAutoLockOnce) {
+      suppressAutoLockOnce = false
+      return
+    }
+    if (unlockedDek != null) {
+      unlockedDek = null
+      clearVaultPreviews()
+      val wv = webViewRef
+      if (wv != null) {
+        runOnUiThread {
+          wv.evaluateJavascript("window.__zomoVaultAutoLocked && window.__zomoVaultAutoLocked()", null)
+        }
+      }
+    }
+  }
+
+  private fun getOrCreateBioKey(): SecretKey {
+    val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    val existing = ks.getKey(BIO_KEY_ALIAS, null)
+    if (existing is SecretKey) return existing
+    val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+    val spec = KeyGenParameterSpec.Builder(
+      BIO_KEY_ALIAS,
+      KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+    )
+      .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+      .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+      .setKeySize(256)
+      .build()
+    kg.init(spec)
+    return kg.generateKey()
+  }
+
+  private fun bioEncrypt(plain: ByteArray): ByteArray {
+    val key = getOrCreateBioKey()
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, key)
+    val iv = cipher.iv
+    val ct = cipher.doFinal(plain)
+    return ByteArray(1 + iv.size + ct.size).also {
+      it[0] = iv.size.toByte()
+      System.arraycopy(iv, 0, it, 1, iv.size)
+      System.arraycopy(ct, 0, it, 1 + iv.size, ct.size)
+    }
+  }
+
+  private fun bioDecrypt(blob: ByteArray): ByteArray {
+    val ivLen = blob[0].toInt() and 0xff
+    val iv = blob.copyOfRange(1, 1 + ivLen)
+    val ct = blob.copyOfRange(1 + ivLen, blob.size)
+    val key = getOrCreateBioKey()
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+    return cipher.doFinal(ct)
+  }
 
   override fun onDestroy() {
     clearVaultPreviews()
@@ -688,6 +759,7 @@ class MainActivity : TauriActivity() {
         }
         runOnUiThread {
           try {
+            suppressAutoLockOnce = true
             startActivity(Intent.createChooser(intent, "Send recovery email"))
           } catch (_: Exception) {
             Toast.makeText(this@MainActivity, "No email app found", Toast.LENGTH_SHORT).show()
@@ -854,6 +926,7 @@ class MainActivity : TauriActivity() {
         }
         runOnUiThread {
           try {
+            suppressAutoLockOnce = true
             startActivity(Intent.createChooser(intent, "Open vault file"))
           } catch (_: Exception) {
             Toast.makeText(this@MainActivity, "No app found to open this file", Toast.LENGTH_SHORT).show()
@@ -863,6 +936,321 @@ class MainActivity : TauriActivity() {
       } catch (e: Exception) {
         "ERR:${e.message ?: "Failed to open"}"
       }
+    }
+
+    @JavascriptInterface
+    fun vaultClearPreviews() {
+      clearVaultPreviews()
+    }
+
+    @JavascriptInterface
+    fun vaultPreparePreview(id: String): String {
+      val dek = unlockedDek ?: return "ERR:LOCKED"
+      return try {
+        val index = loadVaultIndex(dek)
+        var targetItem: JSONObject? = null
+        for (i in 0 until index.length()) {
+          val it = index.getJSONObject(i)
+          if (it.getString("id") == id) { targetItem = it; break }
+        }
+        if (targetItem == null) return "ERR:Item not found"
+        val encFile = File(vaultDir(), "$id.vlt")
+        if (!encFile.exists()) return "ERR:Missing file"
+        val ext = targetItem.optString("ext", "")
+        val suffix = if (ext.isNotEmpty()) ".$ext" else ""
+        clearVaultPreviews()
+        val temp = File(vaultPreviewDir(), "${id}$suffix")
+        decryptFileGcm(dek, encFile, temp)
+        "OK:${temp.absolutePath}"
+      } catch (e: Exception) {
+        "ERR:${e.message ?: "Preview failed"}"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultGetThumbAsync(id: String, cbId: String) {
+      val dek = unlockedDek ?: return
+      thumbPool.execute {
+        try {
+          val encFile = File(vaultDir(), "$id.vlt")
+          if (!encFile.exists() || encFile.length() > 16L * 1024L * 1024L) {
+            deliverThumbResult(cbId, "null")
+            return@execute
+          }
+          val temp = File(cacheDir, "vth_$id.tmp")
+          try {
+            decryptFileGcm(dek, encFile, temp)
+            val raw = android.graphics.BitmapFactory.decodeFile(temp.absolutePath)
+            if (raw != null) {
+              val scaled = scaleBitmap(raw, 180)
+              val url = bitmapToDataUrl(scaled, 70)
+              if (scaled !== raw) raw.recycle()
+              scaled.recycle()
+              deliverThumbResult(cbId, JSONArray().put(url).toString())
+              return@execute
+            }
+          } finally {
+            try { temp.delete() } catch (_: Exception) { }
+          }
+          deliverThumbResult(cbId, "null")
+        } catch (_: Exception) {
+          deliverThumbResult(cbId, "null")
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun biometricStatus(): String {
+      val obj = JSONObject()
+      val bm = BiometricManager.from(this@MainActivity)
+      val allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+      val avail = bm.canAuthenticate(allowed) == BiometricManager.BIOMETRIC_SUCCESS
+      val metaF = vaultMetaFile()
+      var enabled = false
+      if (metaF.exists()) {
+        try {
+          enabled = JSONObject(metaF.readText()).optString("bioWrappedDek", "").isNotBlank()
+        } catch (_: Exception) { }
+      }
+      obj.put("available", avail)
+      obj.put("enabled", enabled)
+      return obj.toString()
+    }
+
+    @JavascriptInterface
+    fun vaultSetBiometric(enable: Boolean): String {
+      return try {
+        val metaF = vaultMetaFile()
+        if (!metaF.exists()) return "ERR:Vault not set up"
+        val m = JSONObject(metaF.readText())
+        if (enable) {
+          val dek = unlockedDek ?: return "ERR:Unlock vault first"
+          val wrapped = bioEncrypt(dek)
+          m.put("bioWrappedDek", Base64.encodeToString(wrapped, Base64.NO_WRAP))
+        } else {
+          m.remove("bioWrappedDek")
+        }
+        metaF.writeText(m.toString())
+        "OK"
+      } catch (e: Exception) {
+        "ERR:${e.message ?: "Biometric setup failed"}"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultUnlockWithBiometric() {
+      val wv = webViewRef ?: return
+      val metaF = vaultMetaFile()
+      if (!metaF.exists()) {
+        runOnUiThread { wv.evaluateJavascript("window.__zomoBioCb && window.__zomoBioCb('ERR:Vault not set up')", null) }
+        return
+      }
+      val wrappedB64 = try {
+        JSONObject(metaF.readText()).optString("bioWrappedDek", "")
+      } catch (_: Exception) { "" }
+      if (wrappedB64.isBlank()) {
+        runOnUiThread { wv.evaluateJavascript("window.__zomoBioCb && window.__zomoBioCb('ERR:Enable biometric inside Vault first')", null) }
+        return
+      }
+      runOnUiThread {
+        try {
+          val executor = ContextCompat.getMainExecutor(this@MainActivity)
+          val prompt = BiometricPrompt(
+            this@MainActivity,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+              override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                try {
+                  val dek = bioDecrypt(Base64.decode(wrappedB64, Base64.NO_WRAP))
+                  unlockedDek = dek
+                  wv.evaluateJavascript("window.__zomoBioCb && window.__zomoBioCb('OK')", null)
+                } catch (_: Exception) {
+                  wv.evaluateJavascript("window.__zomoBioCb && window.__zomoBioCb('ERR:Biometric key expired, use password')", null)
+                }
+              }
+
+              override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                val safe = errString.toString().replace("'", "")
+                wv.evaluateJavascript("window.__zomoBioCb && window.__zomoBioCb('ERR:$safe')", null)
+              }
+
+              override fun onAuthenticationFailed() { }
+            }
+          )
+          val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock Private Vault")
+            .setSubtitle("Verify your identity to decrypt files")
+            .setAllowedAuthenticators(
+              BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+          suppressAutoLockOnce = true
+          prompt.authenticate(info)
+        } catch (e: Exception) {
+          val safe = (e.message ?: "Biometric unavailable").replace("'", "")
+          wv.evaluateJavascript("window.__zomoBioCb && window.__zomoBioCb('ERR:$safe')", null)
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun getAppVersion(): String {
+      return try {
+        val pi = packageManager.getPackageInfo(packageName, 0)
+        pi.versionName ?: "1.4.0"
+      } catch (_: Exception) { "1.4.0" }
+    }
+
+    @JavascriptInterface
+    fun checkForUpdate() {
+      val wv = webViewRef ?: return
+      ioPool.execute {
+        val out = JSONObject()
+        try {
+          val current = getAppVersion()
+          out.put("currentVersion", current)
+          val url = URL("https://api.github.com/repos/veDi2523/RustFiles-Android-/releases/latest")
+          val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10000
+            readTimeout = 10000
+            setRequestProperty("User-Agent", "Rustfiles-Android/$current")
+            setRequestProperty("Accept", "application/vnd.github+json")
+          }
+          val code = conn.responseCode
+          if (code !in 200..299) {
+            out.put("ok", false)
+            out.put("error", "GitHub returned HTTP $code")
+          } else {
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val tag = json.optString("tag_name", "").trim()
+            val latest = tag.removePrefix("v").removePrefix("V")
+            val assets = json.optJSONArray("assets") ?: JSONArray()
+            var apkUrl = ""
+            var apkSize = 0L
+            for (i in 0 until assets.length()) {
+              val a = assets.getJSONObject(i)
+              val name = a.optString("name", "")
+              if (name.endsWith(".apk", ignoreCase = true)) {
+                apkUrl = a.optString("browser_download_url", "")
+                apkSize = a.optLong("size", 0L)
+                break
+              }
+            }
+            out.put("ok", true)
+            out.put("latestTag", tag)
+            out.put("latestVersion", latest)
+            out.put("apkUrl", apkUrl)
+            out.put("apkSize", apkSize)
+            out.put("releaseUrl", json.optString("html_url", "https://github.com/veDi2523/RustFiles-Android-/releases"))
+            out.put("notes", json.optString("body", "").take(300))
+            out.put("hasUpdate", compareSemver(latest, current) > 0)
+          }
+          conn.disconnect()
+        } catch (e: Exception) {
+          out.put("ok", false)
+          out.put("error", e.message ?: "Network error")
+        }
+        val payload = out.toString()
+        runOnUiThread {
+          wv.evaluateJavascript("window.__zomoUpdateCb && window.__zomoUpdateCb($payload)", null)
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun downloadAndInstallUpdate(apkUrl: String) {
+      val wv = webViewRef ?: return
+      if (apkUrl.isBlank()) return
+      ioPool.execute {
+        try {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            suppressAutoLockOnce = true
+            runOnUiThread {
+              Toast.makeText(this@MainActivity, "Allow installing updates for Rustfiles", Toast.LENGTH_LONG).show()
+              val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.parse("package:$packageName")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              }
+              startActivity(settingsIntent)
+              wv.evaluateJavascript("window.__zomoUpdateDlCb && window.__zomoUpdateDlCb('PERMISSION')", null)
+            }
+            return@execute
+          }
+          val outFile = File(cacheDir, "rustfiles-update.apk")
+          if (outFile.exists()) outFile.delete()
+          var currentUrl = apkUrl
+          var conn: HttpURLConnection
+          var redirects = 0
+          while (true) {
+            conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+              instanceFollowRedirects = true
+              connectTimeout = 15000
+              readTimeout = 30000
+              setRequestProperty("User-Agent", "Rustfiles-Android")
+            }
+            val status = conn.responseCode
+            if (status in 300..399 && redirects < 5) {
+              val loc = conn.getHeaderField("Location") ?: break
+              currentUrl = loc
+              conn.disconnect()
+              redirects++
+              continue
+            }
+            break
+          }
+          conn.inputStream.use { ins ->
+            FileOutputStream(outFile).use { outs ->
+              val buf = ByteArray(16384)
+              var n: Int
+              while (ins.read(buf).also { n = it } != -1) outs.write(buf, 0, n)
+            }
+          }
+          conn.disconnect()
+          val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", outFile)
+          val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+          suppressAutoLockOnce = true
+          runOnUiThread {
+            wv.evaluateJavascript("window.__zomoUpdateDlCb && window.__zomoUpdateDlCb('OK')", null)
+            startActivity(installIntent)
+          }
+        } catch (e: Exception) {
+          val safe = (e.message ?: "Download failed").replace("'", "")
+          runOnUiThread {
+            wv.evaluateJavascript("window.__zomoUpdateDlCb && window.__zomoUpdateDlCb('ERR:$safe')", null)
+          }
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun openExternalUrl(url: String) {
+      runOnUiThread {
+        try {
+          suppressAutoLockOnce = true
+          startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+        } catch (_: Exception) { }
+      }
+    }
+
+    private fun compareSemver(a: String, b: String): Int {
+      val pa = a.split(".").map { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+      val pb = b.split(".").map { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 0 }
+      val max = maxOf(pa.size, pb.size)
+      for (i in 0 until max) {
+        val va = pa.getOrElse(i) { 0 }
+        val vb = pb.getOrElse(i) { 0 }
+        if (va != vb) return va.compareTo(vb)
+      }
+      return 0
     }
 
     @JavascriptInterface
