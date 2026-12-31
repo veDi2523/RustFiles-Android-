@@ -10,6 +10,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +26,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.FileProvider
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -32,14 +34,155 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 class MainActivity : TauriActivity() {
   override val handleBackNavigation: Boolean = false
   private var webViewRef: WebView? = null
   private val thumbPool = Executors.newFixedThreadPool(2)
+  @Volatile private var unlockedDek: ByteArray? = null
+  private val secureRandom = SecureRandom()
+
+  override fun onDestroy() {
+    clearVaultPreviews()
+    unlockedDek = null
+    super.onDestroy()
+  }
+
+  private fun vaultDir(): File {
+    val d = File(filesDir, "private_vault")
+    if (!d.exists()) {
+      d.mkdirs()
+      try { File(d, ".nomedia").createNewFile() } catch (_: Exception) { }
+    }
+    return d
+  }
+
+  private fun vaultPreviewDir(): File {
+    val d = File(cacheDir, "vault_preview")
+    if (!d.exists()) d.mkdirs()
+    return d
+  }
+
+  private fun clearVaultPreviews() {
+    try {
+      val d = File(cacheDir, "vault_preview")
+      if (d.exists()) d.listFiles()?.forEach { it.delete() }
+    } catch (_: Exception) { }
+  }
+
+  private fun vaultMetaFile(): File = File(vaultDir(), "vault.meta")
+  private fun vaultIndexFile(): File = File(vaultDir(), "index.enc")
+
+  private fun deriveKek128(secret: String, salt: ByteArray): ByteArray {
+    val spec = PBEKeySpec(secret.toCharArray(), salt, 100_000, 128)
+    return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+  }
+
+  private fun gcmEncrypt(keyBytes: ByteArray, plain: ByteArray): ByteArray {
+    val iv = ByteArray(12).also { secureRandom.nextBytes(it) }
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+    val ct = cipher.doFinal(plain)
+    return ByteArray(iv.size + ct.size).also {
+      System.arraycopy(iv, 0, it, 0, iv.size)
+      System.arraycopy(ct, 0, it, iv.size, ct.size)
+    }
+  }
+
+  private fun gcmDecrypt(keyBytes: ByteArray, blob: ByteArray): ByteArray {
+    if (blob.size < 28) throw IllegalArgumentException("Corrupted vault data")
+    val iv = blob.copyOfRange(0, 12)
+    val ct = blob.copyOfRange(12, blob.size)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+    return cipher.doFinal(ct)
+  }
+
+  private fun encryptFileGcm(keyBytes: ByteArray, src: File, dst: File) {
+    val iv = ByteArray(12).also { secureRandom.nextBytes(it) }
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+    FileOutputStream(dst).use { rawOut ->
+      rawOut.write(iv)
+      CipherOutputStream(BufferedOutputStream(rawOut, 16384), cipher).use { cos ->
+        BufferedInputStream(FileInputStream(src), 16384).use { bis ->
+          val buf = ByteArray(16384)
+          var n: Int
+          while (bis.read(buf).also { n = it } != -1) cos.write(buf, 0, n)
+        }
+      }
+    }
+  }
+
+  private fun decryptFileGcm(keyBytes: ByteArray, src: File, dst: File) {
+    FileInputStream(src).use { rawIn ->
+      val iv = ByteArray(12)
+      var read = 0
+      while (read < 12) {
+        val r = rawIn.read(iv, read, 12 - read)
+        if (r <= 0) throw IllegalArgumentException("Corrupted encrypted file")
+        read += r
+      }
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+      CipherInputStream(BufferedInputStream(rawIn, 16384), cipher).use { cis ->
+        BufferedOutputStream(FileOutputStream(dst), 16384).use { bos ->
+          val buf = ByteArray(16384)
+          var n: Int
+          while (cis.read(buf).also { n = it } != -1) bos.write(buf, 0, n)
+        }
+      }
+    }
+  }
+
+  private fun generateRecoveryCode(): String {
+    val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    val sb = StringBuilder()
+    for (i in 0 until 16) {
+      if (i > 0 && i % 4 == 0) sb.append('-')
+      sb.append(chars[secureRandom.nextInt(chars.length)])
+    }
+    return sb.toString()
+  }
+
+  private fun loadVaultIndex(dek: ByteArray): JSONArray {
+    val f = vaultIndexFile()
+    if (!f.exists()) return JSONArray()
+    return try {
+      val plain = gcmDecrypt(dek, f.readBytes())
+      JSONArray(String(plain, Charsets.UTF_8))
+    } catch (_: Exception) {
+      JSONArray()
+    }
+  }
+
+  private fun saveVaultIndex(dek: ByteArray, arr: JSONArray) {
+    val enc = gcmEncrypt(dek, arr.toString().toByteArray(Charsets.UTF_8))
+    vaultIndexFile().writeBytes(enc)
+  }
+
+  private fun deleteDirRecursive(f: File) {
+    if (f.isDirectory) f.listFiles()?.forEach { deleteDirRecursive(it) }
+    f.delete()
+  }
+
+  private fun maskEmail(email: String): String {
+    val at = email.indexOf('@')
+    if (at <= 1) return email
+    val lead = email.substring(0, 2.coerceAtMost(at))
+    return "$lead***${email.substring(at)}"
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -440,6 +583,285 @@ class MainActivity : TauriActivity() {
         } catch (_: Exception) {
           deliverThumbResult(cbId, "null")
         }
+      }
+    }
+
+    /* ===== 128-bit AES-GCM Private Vault ===== */
+    @JavascriptInterface
+    fun vaultStatus(): String {
+      val metaF = vaultMetaFile()
+      val obj = JSONObject()
+      obj.put("setup", metaF.exists())
+      obj.put("unlocked", unlockedDek != null)
+      if (metaF.exists()) {
+        try {
+          val m = JSONObject(metaF.readText())
+          val email = m.optString("email", "")
+          obj.put("maskedEmail", maskEmail(email))
+          obj.put("count", unlockedDek?.let { loadVaultIndex(it).length() } ?: -1)
+        } catch (_: Exception) {
+          obj.put("maskedEmail", "")
+          obj.put("count", -1)
+        }
+      } else {
+        obj.put("maskedEmail", "")
+        obj.put("count", 0)
+      }
+      return obj.toString()
+    }
+
+    @JavascriptInterface
+    fun vaultSetup(password: String, email: String): String {
+      return try {
+        val cleanPw = password.trim()
+        val cleanEmail = email.trim()
+        if (cleanPw.length < 4) return "ERR:Password must be at least 4 characters"
+        if (!cleanEmail.contains("@") || !cleanEmail.contains(".")) return "ERR:Enter a valid recovery email"
+        val dek = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val pwSalt = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val pwKek = deriveKek128(cleanPw, pwSalt)
+        val pwWrapped = gcmEncrypt(pwKek, dek)
+
+        val recoveryCode = generateRecoveryCode()
+        val recSalt = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val recKek = deriveKek128(recoveryCode, recSalt)
+        val recWrapped = gcmEncrypt(recKek, dek)
+
+        val meta = JSONObject().apply {
+          put("algo", "AES-128-GCM")
+          put("email", cleanEmail)
+          put("pwSalt", Base64.encodeToString(pwSalt, Base64.NO_WRAP))
+          put("pwWrappedDek", Base64.encodeToString(pwWrapped, Base64.NO_WRAP))
+          put("recSalt", Base64.encodeToString(recSalt, Base64.NO_WRAP))
+          put("recWrappedDek", Base64.encodeToString(recWrapped, Base64.NO_WRAP))
+        }
+        vaultMetaFile().writeText(meta.toString())
+        saveVaultIndex(dek, JSONArray())
+        unlockedDek = dek
+        "OK:$recoveryCode"
+      } catch (e: Exception) {
+        "ERR:${e.message ?: "Setup failed"}"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultUnlock(password: String): String {
+      return try {
+        val metaF = vaultMetaFile()
+        if (!metaF.exists()) return "ERR:Vault not set up"
+        val m = JSONObject(metaF.readText())
+        val pwSalt = Base64.decode(m.getString("pwSalt"), Base64.NO_WRAP)
+        val pwWrapped = Base64.decode(m.getString("pwWrappedDek"), Base64.NO_WRAP)
+        val kek = deriveKek128(password.trim(), pwSalt)
+        val dek = gcmDecrypt(kek, pwWrapped)
+        unlockedDek = dek
+        "OK"
+      } catch (_: Exception) {
+        "ERR:Incorrect password"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultLock() {
+      unlockedDek = null
+      clearVaultPreviews()
+    }
+
+    @JavascriptInterface
+    fun vaultSendRecoveryEmail(code: String): String {
+      return try {
+        val metaF = vaultMetaFile()
+        if (!metaF.exists()) return "ERR:Vault not set up"
+        val email = JSONObject(metaF.readText()).optString("email", "")
+        if (email.isBlank()) return "ERR:No recovery email saved"
+        val body = if (code.isNotBlank()) {
+          "Your Rustfiles Private Vault Recovery Code:\n\n$code\n\nKeep this email safe. Use this code in Rustfiles > Vault > Forgot Password to reset your password without losing any encrypted files."
+        } else {
+          "Password reset requested for your Rustfiles Private Vault ($email).\n\nFind the Rustfiles Recovery Code email you saved during vault setup, then enter it inside Rustfiles > Vault > Forgot Password."
+        }
+        val intent = Intent(Intent.ACTION_SENDTO).apply {
+          data = Uri.parse("mailto:${Uri.encode(email)}")
+          putExtra(Intent.EXTRA_EMAIL, arrayOf(email))
+          putExtra(Intent.EXTRA_SUBJECT, "Rustfiles Private Vault - Recovery Code")
+          putExtra(Intent.EXTRA_TEXT, body)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runOnUiThread {
+          try {
+            startActivity(Intent.createChooser(intent, "Send recovery email"))
+          } catch (_: Exception) {
+            Toast.makeText(this@MainActivity, "No email app found", Toast.LENGTH_SHORT).show()
+          }
+        }
+        "OK:$email"
+      } catch (e: Exception) {
+        "ERR:${e.message ?: "Could not open email app"}"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultResetPassword(recoveryCode: String, newPassword: String): String {
+      return try {
+        val cleanCode = recoveryCode.trim().uppercase()
+        val cleanPw = newPassword.trim()
+        if (cleanPw.length < 4) return "ERR:New password must be at least 4 characters"
+        val metaF = vaultMetaFile()
+        if (!metaF.exists()) return "ERR:Vault not set up"
+        val m = JSONObject(metaF.readText())
+        val recSalt = Base64.decode(m.getString("recSalt"), Base64.NO_WRAP)
+        val recWrapped = Base64.decode(m.getString("recWrappedDek"), Base64.NO_WRAP)
+        val recKek = deriveKek128(cleanCode, recSalt)
+        val dek = gcmDecrypt(recKek, recWrapped)
+
+        // Re-wrap existing DEK with new password & a fresh recovery code (no need to re-encrypt files)
+        val newPwSalt = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val newPwWrapped = gcmEncrypt(deriveKek128(cleanPw, newPwSalt), dek)
+        val newCode = generateRecoveryCode()
+        val newRecSalt = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val newRecWrapped = gcmEncrypt(deriveKek128(newCode, newRecSalt), dek)
+
+        m.put("pwSalt", Base64.encodeToString(newPwSalt, Base64.NO_WRAP))
+        m.put("pwWrappedDek", Base64.encodeToString(newPwWrapped, Base64.NO_WRAP))
+        m.put("recSalt", Base64.encodeToString(newRecSalt, Base64.NO_WRAP))
+        m.put("recWrappedDek", Base64.encodeToString(newRecWrapped, Base64.NO_WRAP))
+        metaF.writeText(m.toString())
+        unlockedDek = dek
+        "OK:$newCode"
+      } catch (_: Exception) {
+        "ERR:Invalid recovery code"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultList(): String {
+      val dek = unlockedDek ?: return "[]"
+      return loadVaultIndex(dek).toString()
+    }
+
+    @JavascriptInterface
+    fun vaultHideFiles(pathsJson: String): String {
+      val dek = unlockedDek ?: return "ERR:LOCKED"
+      return try {
+        val arr = JSONArray(pathsJson)
+        val index = loadVaultIndex(dek)
+        var moved = 0
+        for (i in 0 until arr.length()) {
+          val p = arr.getString(i)
+          val src = File(p)
+          if (!src.exists() || src.isDirectory) continue
+          val id = "${System.currentTimeMillis()}_${secureRandom.nextInt(9999)}"
+          val dst = File(vaultDir(), "$id.vlt")
+          encryptFileGcm(dek, src, dst)
+          val entry = JSONObject().apply {
+            put("id", id)
+            put("name", src.name)
+            put("originalPath", p)
+            put("ext", src.extension.lowercase())
+            put("size", src.length())
+            put("addedAt", System.currentTimeMillis() / 1000L)
+          }
+          index.put(entry)
+          src.delete()
+          try {
+            MediaScannerConnection.scanFile(this@MainActivity, arrayOf(p), null, null)
+          } catch (_: Exception) { }
+          moved++
+        }
+        saveVaultIndex(dek, index)
+        "OK:$moved"
+      } catch (e: Exception) {
+        "ERR:${e.message ?: "Failed to encrypt file"}"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultRestore(id: String): String {
+      val dek = unlockedDek ?: return "ERR:LOCKED"
+      return try {
+        val index = loadVaultIndex(dek)
+        var found: JSONObject? = null
+        val kept = JSONArray()
+        for (i in 0 until index.length()) {
+          val item = index.getJSONObject(i)
+          if (item.getString("id") == id && found == null) found = item else kept.put(item)
+        }
+        if (found == null) return "ERR:Item not found"
+        val encFile = File(vaultDir(), "$id.vlt")
+        if (!encFile.exists()) {
+          saveVaultIndex(dek, kept)
+          return "ERR:Encrypted blob missing"
+        }
+        var dst = File(found.getString("originalPath"))
+        dst.parentFile?.mkdirs()
+        if (dst.exists()) {
+          val stem = dst.nameWithoutExtension
+          val ext = if (dst.extension.isEmpty()) "" else ".${dst.extension}"
+          dst = File(dst.parentFile, "${stem}_restored_${System.currentTimeMillis() % 10000}$ext")
+        }
+        decryptFileGcm(dek, encFile, dst)
+        encFile.delete()
+        saveVaultIndex(dek, kept)
+        try {
+          MediaScannerConnection.scanFile(this@MainActivity, arrayOf(dst.absolutePath), null, null)
+        } catch (_: Exception) { }
+        "OK:${dst.name}"
+      } catch (e: Exception) {
+        "ERR:${e.message ?: "Restore failed"}"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultDelete(id: String): String {
+      val dek = unlockedDek ?: return "ERR:LOCKED"
+      return try {
+        val index = loadVaultIndex(dek)
+        val kept = JSONArray()
+        for (i in 0 until index.length()) {
+          val item = index.getJSONObject(i)
+          if (item.getString("id") != id) kept.put(item)
+        }
+        File(vaultDir(), "$id.vlt").delete()
+        saveVaultIndex(dek, kept)
+        "OK"
+      } catch (e: Exception) {
+        "ERR:${e.message ?: "Delete failed"}"
+      }
+    }
+
+    @JavascriptInterface
+    fun vaultOpenPreview(id: String): String {
+      val dek = unlockedDek ?: return "ERR:LOCKED"
+      return try {
+        val index = loadVaultIndex(dek)
+        var targetItem: JSONObject? = null
+        for (i in 0 until index.length()) {
+          val it = index.getJSONObject(i)
+          if (it.getString("id") == id) { targetItem = it; break }
+        }
+        if (targetItem == null) return "ERR:Item not found"
+        val encFile = File(vaultDir(), "$id.vlt")
+        if (!encFile.exists()) return "ERR:Missing file"
+        val ext = targetItem.optString("ext", "")
+        val suffix = if (ext.isNotEmpty()) ".$ext" else ""
+        clearVaultPreviews()
+        val temp = File(vaultPreviewDir(), "${id}$suffix")
+        decryptFileGcm(dek, encFile, temp)
+        val mime = resolveMime(temp, null)
+        val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", temp)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+          setDataAndType(uri, mime)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runOnUiThread {
+          try {
+            startActivity(Intent.createChooser(intent, "Open vault file"))
+          } catch (_: Exception) {
+            Toast.makeText(this@MainActivity, "No app found to open this file", Toast.LENGTH_SHORT).show()
+          }
+        }
+        "OK"
+      } catch (e: Exception) {
+        "ERR:${e.message ?: "Failed to open"}"
       }
     }
 

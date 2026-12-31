@@ -19,6 +19,8 @@
     --shadow: 0 10px 26px rgba(91, 56, 230, 0.08);
     --nav-bg: rgba(255, 255, 255, 0.94);
     --blur: 0px;
+    --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
   }
   [data-theme="dark"] {
     --bg: #0f0e1c;
@@ -286,9 +288,10 @@
     min-width: 0;
     overflow: hidden;
     cursor: pointer;
-    transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+    transition: transform 0.28s var(--spring), box-shadow 0.2s ease;
   }
-  .cat:active { transform: scale(0.96); }
+  .cat:active { transform: scale(0.91); }
   .cat-info { flex: 1; min-width: 0; }
   .cat-info h3 { font-size: 13px; font-weight: 700; margin-bottom: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cat-info span { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
@@ -338,11 +341,22 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    margin-bottom: 18px;
+    margin-bottom: 11px;
     cursor: pointer;
-    transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+    transition: transform 0.28s var(--spring);
   }
-  .bin-card:active { transform: scale(0.97); }
+  .bin-card:active { transform: scale(0.93); }
+  .vault-badge {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(140, 110, 255, 0.16);
+    color: var(--purple-1);
+  }
+  .vault-lock-ico { background: linear-gradient(135deg, var(--purple-1), var(--purple-3)); }
   .bin-badge {
     margin-left: auto;
     font-size: 11px;
@@ -536,10 +550,13 @@
     min-width: 0;
     overflow: hidden;
     cursor: pointer;
-    animation: itemIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
-    transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+    content-visibility: auto;
+    contain-intrinsic-size: 68px;
+    will-change: transform;
+    animation: itemBounce 0.3s var(--spring) both;
+    transition: transform 0.26s var(--spring);
   }
-  .row:active { transform: scale(0.975); }
+  .row:active { transform: scale(0.95); }
   .thumb-wrap {
     width: 44px;
     height: 44px;
@@ -884,7 +901,7 @@
     backdrop-filter: blur(24px) saturate(160%);
     -webkit-backdrop-filter: blur(24px) saturate(160%);
     z-index: 71;
-    animation: popIn 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: popIn 0.24s var(--spring) both;
   }
   .pop-head {
     padding: 6px 10px 8px;
@@ -975,11 +992,37 @@
     transform: translateX(-50%) translateY(0);
   }
 
-  @keyframes viewIn { from { opacity: 0; transform: translateY(10px) scale(0.99); } to { opacity: 1; transform: translateY(0) scale(1); } }
+  @keyframes viewIn { from { opacity: 0; transform: translateY(14px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
   @keyframes itemIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes itemBounce { from { opacity: 0; transform: translateY(12px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
   @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
   @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
   @keyframes shimmer { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
+  .code-box {
+    background: rgba(255,255,255,0.16);
+    border: 1px dashed rgba(255,255,255,0.55);
+    border-radius: 14px;
+    padding: 13px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    margin: 12px 0;
+    user-select: all;
+  }
+  .text-link-light { background: none; border: none; color: rgba(255,255,255,0.92); font-size: 12.5px; font-weight: 700; text-decoration: underline; margin-top: 12px; cursor: pointer; }
+  .view.active { animation: viewIn 0.28s var(--spring) both; }
+  .folder-sheet { animation: slideUp 0.3s var(--spring); }
+  .settings-sheet { animation: slideUp 0.28s var(--spring); }
+  .nav-btn { transition: transform 0.24s var(--spring), background 0.18s ease; }
+  .nav-btn:active { transform: scale(0.84); }
+  .fab { transition: transform 0.26s var(--spring), background 0.22s ease; }
+  .fab:active { transform: scale(0.84) rotate(12deg); }
+  .icon-btn { transition: transform 0.24s var(--spring); }
+  .icon-btn:active { transform: scale(0.86); }
+  .pill-btn { transition: transform 0.22s var(--spring); }
+  .pill-btn:active { transform: scale(0.9); }
+  .switch::after { transition: transform 0.28s var(--spring); }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   }
@@ -1073,7 +1116,18 @@
         </div>
       </div>
 
-      <div class="bin-card card" onclick="openTrash()">
+      <div class="bin-card card" onclick="openVaultEntry()" style="margin-bottom:10px;">
+        <div class="ico vault-lock-ico" style="width:40px;height:40px;border-radius:12px;">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        </div>
+        <div>
+          <h3 style="font-size:14px;font-weight:700;margin-bottom:1px;">Private Vault</h3>
+          <span style="font-size:11px;color:var(--muted);">AES-128 encrypted • Hidden from apps</span>
+        </div>
+        <span class="vault-badge" id="vaultBadge">Setup</span>
+      </div>
+
+      <div class="bin-card card" onclick="openTrash()" style="margin-bottom:18px;">
         <div class="ico rose" style="width:40px;height:40px;border-radius:12px;">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
         </div>
@@ -1105,6 +1159,7 @@
         <div style="display:flex;gap:6px;align-items:center;">
           <button class="pill-btn" id="selectToggleBtn" onclick="toggleSelectMode()">Select</button>
           <button class="pill-btn danger" id="emptyBinBtn" style="display:none;" onclick="confirmEmptyTrash()">Empty Bin</button>
+          <button class="pill-btn" id="lockVaultBtn" style="display:none;" onclick="lockVaultAndExit()">Lock</button>
           <button class="pill-btn" id="sortBtn" onclick="openSortSheet()">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
             <span id="sortLabel">Name ↑</span>
@@ -1126,6 +1181,7 @@
     <button class="sbtn" onclick="selectAllToggle()">All</button>
     <button class="sbtn" onclick="multiShare()">Share</button>
     <button class="sbtn" onclick="multiCompress()">Zip</button>
+    <button class="sbtn" onclick="multiVaultHide()">Vault</button>
     <button class="sbtn" onclick="multiClipboard('copy')">Copy</button>
     <button class="sbtn" onclick="multiClipboard('move')">Move</button>
     <button class="sbtn danger" onclick="multiTrash()">Trash</button>
@@ -1259,6 +1315,70 @@
   </div>
 </div>
 
+<!-- Private Vault Setup / Unlock / Reset / Code Modals -->
+<div class="backdrop" id="vaultSetupBackdrop" onclick="if(event.target===this)closeSheets()">
+  <div class="folder-sheet">
+    <div class="sheet-crest">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    </div>
+    <h3 style="font-size:17px;font-weight:800;margin:10px 0 4px;">Create Private Vault</h3>
+    <p style="font-size:12px;opacity:.88;margin-bottom:14px;">128-bit AES-GCM encrypted • Invisible to galleries</p>
+    <input class="folder-input" id="vaultSetupPw" type="password" placeholder="Vault password (min 4 chars)" style="margin-bottom:10px;" />
+    <input class="folder-input" id="vaultSetupEmail" type="email" placeholder="Recovery email address" style="margin-bottom:14px;" />
+    <div class="sheet-actions">
+      <button class="cancel-btn" onclick="closeSheets()">Cancel</button>
+      <button class="create-btn" onclick="submitVaultSetup()">Create Vault</button>
+    </div>
+  </div>
+</div>
+
+<div class="backdrop" id="vaultCodeBackdrop" onclick="if(event.target===this)closeSheets()">
+  <div class="folder-sheet">
+    <div class="sheet-crest">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><path d="M4 4h16v16H4z"/><path d="M4 8l8 5 8-5"/></svg>
+    </div>
+    <h3 style="font-size:17px;font-weight:800;margin:10px 0 4px;">Save Recovery Code</h3>
+    <p style="font-size:12px;opacity:.9;">Use this code to reset your password anytime without losing encrypted files.</p>
+    <div class="code-box" id="vaultRecoveryDisplay">XXXX-XXXX-XXXX-XXXX</div>
+    <div class="sheet-actions">
+      <button class="cancel-btn" onclick="emailRecoveryCode()">Email Code</button>
+      <button class="create-btn" onclick="closeSheets(); openVaultBrowser()">Open Vault</button>
+    </div>
+  </div>
+</div>
+
+<div class="backdrop" id="vaultUnlockBackdrop" onclick="if(event.target===this)closeSheets()">
+  <div class="folder-sheet">
+    <div class="sheet-crest">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+    </div>
+    <h3 style="font-size:17px;font-weight:800;margin:10px 0 4px;">Unlock Private Vault</h3>
+    <p id="vaultUnlockSub" style="font-size:12px;opacity:.88;margin-bottom:14px;">Enter your password to decrypt</p>
+    <input class="folder-input" id="vaultUnlockPw" type="password" placeholder="Enter password" style="margin-bottom:14px;" />
+    <div class="sheet-actions">
+      <button class="cancel-btn" onclick="closeSheets()">Cancel</button>
+      <button class="create-btn" onclick="submitVaultUnlock()">Unlock</button>
+    </div>
+    <button class="text-link-light" onclick="openVaultReset()">Forgot password? Reset via email</button>
+  </div>
+</div>
+
+<div class="backdrop" id="vaultResetBackdrop" onclick="if(event.target===this)closeSheets()">
+  <div class="folder-sheet">
+    <div class="sheet-crest">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><path d="M4 4h16v16H4z"/><path d="M4 8l8 5 8-5"/></svg>
+    </div>
+    <h3 style="font-size:17px;font-weight:800;margin:10px 0 4px;">Reset Vault Password</h3>
+    <p id="vaultResetSub" style="font-size:11.5px;opacity:.9;margin-bottom:12px;">Enter the recovery code sent to your email</p>
+    <input class="folder-input" id="vaultResetCode" placeholder="Recovery code (XXXX-XXXX-...)" style="margin-bottom:10px;text-transform:uppercase;" />
+    <input class="folder-input" id="vaultResetNewPw" type="password" placeholder="New password (min 4 chars)" style="margin-bottom:14px;" />
+    <div class="sheet-actions">
+      <button class="cancel-btn" onclick="requestResetEmailHint()">Open Email</button>
+      <button class="create-btn" onclick="submitVaultReset()">Reset</button>
+    </div>
+  </div>
+</div>
+
 <!-- Universal In-App Viewer (Image / Video / Audio / Text) -->
 <div class="viewer" id="viewer">
   <div class="viewer-top">
@@ -1290,6 +1410,9 @@
   let pathStack = [];
   let inBrowser = false;
   let inTrash = false;
+  let inVault = false;
+  let lastRecoveryCode = "";
+  let pendingVaultPaths = null;
   let activeCategory = null;
   let lastBrowserItems = [];
   let createMode = "folder";
@@ -1397,12 +1520,13 @@
   /* Hardware Back Button Hook */
   window.__zomoBack = () => {
     if (document.getElementById("viewer").classList.contains("open")) { closeViewer(); return true; }
-    if (["folderBackdrop","renameBackdrop","actionBackdrop","detailsBackdrop","settingsBackdrop","sortBackdrop"].some(id => document.getElementById(id).classList.contains("open"))) {
+    if (["folderBackdrop","renameBackdrop","actionBackdrop","detailsBackdrop","settingsBackdrop","sortBackdrop","vaultSetupBackdrop","vaultCodeBackdrop","vaultUnlockBackdrop","vaultResetBackdrop"].some(id => document.getElementById(id).classList.contains("open"))) {
       closeSheets(); return true;
     }
     if (document.getElementById("searchWrap").classList.contains("open")) {
       document.getElementById("searchWrap").classList.remove("open"); return true;
     }
+    if (inVault) { goHome(); return true; }
     if (inTrash) { goHome(); return true; }
     if (selectMode) { exitSelectMode(); return true; }
     if (inBrowser) {
@@ -1976,6 +2100,9 @@
     }
     acts.push(`<div class="action-item" onclick="closeSheets(); openRenameSheet()">✏️ Rename</div>`);
     acts.push(`<div class="action-item" onclick="closeSheets(); compressPaths([activeItem.path], activeItem.is_dir ? activeItem.name : activeItem.name.replace(/\\.[^.]+$/, ''))">🗜️ Compress (ZIP)</div>`);
+    if (!item.is_dir) {
+      acts.push(`<div class="action-item" onclick="closeSheets(); hideInVault([activeItem.path])">🔒 Move to Vault</div>`);
+    }
     acts.push(`<div class="action-item" onclick="closeSheets(); setClipboard('copy')">📋 Copy</div>`);
     acts.push(`<div class="action-item" onclick="closeSheets(); setClipboard('move')">✂️ Move</div>`);
     acts.push(`<div class="action-item" onclick="closeSheets(); showDetails()">ℹ️ Details</div>`);
@@ -2144,6 +2271,196 @@
     } catch (e) { toast(String(e)); }
   }
 
+  /* ===== 128-bit AES-GCM Private Vault UI ===== */
+  function getVaultStatus() {
+    if (!androidBridge?.vaultStatus) return { setup: false, unlocked: false, maskedEmail: "", count: 0 };
+    try { return JSON.parse(androidBridge.vaultStatus()); } catch (_) { return { setup: false, unlocked: false, maskedEmail: "", count: 0 }; }
+  }
+  function refreshVaultBadge() {
+    const b = document.getElementById("vaultBadge");
+    if (!b) return;
+    const st = getVaultStatus();
+    if (!st.setup) b.textContent = "Setup";
+    else if (st.unlocked) b.textContent = `${st.count >= 0 ? st.count : 0} items`;
+    else b.textContent = "Locked";
+  }
+  function openVaultEntry() {
+    if (!androidBridge?.vaultStatus) return toast("Private Vault available on Android APK");
+    const st = getVaultStatus();
+    if (!st.setup) {
+      document.getElementById("vaultSetupPw").value = "";
+      document.getElementById("vaultSetupEmail").value = "";
+      document.getElementById("vaultSetupBackdrop").classList.add("open");
+    } else if (!st.unlocked) {
+      document.getElementById("vaultUnlockPw").value = "";
+      document.getElementById("vaultUnlockSub").textContent = st.maskedEmail ? `Recovery: ${st.maskedEmail}` : "Enter your password to decrypt";
+      document.getElementById("vaultUnlockBackdrop").classList.add("open");
+      setTimeout(() => document.getElementById("vaultUnlockPw").focus(), 120);
+    } else {
+      openVaultBrowser();
+    }
+  }
+  function submitVaultSetup() {
+    const pw = document.getElementById("vaultSetupPw").value;
+    const email = document.getElementById("vaultSetupEmail").value;
+    const res = androidBridge.vaultSetup(pw, email);
+    if (res && res.startsWith("OK:")) {
+      lastRecoveryCode = res.slice(3);
+      closeSheets();
+      document.getElementById("vaultRecoveryDisplay").textContent = lastRecoveryCode;
+      document.getElementById("vaultCodeBackdrop").classList.add("open");
+      refreshVaultBadge();
+      if (pendingVaultPaths && pendingVaultPaths.length) {
+        const toHide = pendingVaultPaths;
+        pendingVaultPaths = null;
+        hideInVault(toHide);
+      }
+    } else {
+      toast((res || "Setup failed").replace(/^ERR:/, ""));
+    }
+  }
+  function emailRecoveryCode() {
+    const res = androidBridge.vaultSendRecoveryEmail(lastRecoveryCode || "");
+    if (res && res.startsWith("OK:")) toast(`Opening email for ${res.slice(3)}`);
+    else toast((res || "Email error").replace(/^ERR:/, ""));
+  }
+  function submitVaultUnlock() {
+    const pw = document.getElementById("vaultUnlockPw").value;
+    const res = androidBridge.vaultUnlock(pw);
+    if (res === "OK") {
+      closeSheets();
+      refreshVaultBadge();
+      if (pendingVaultPaths && pendingVaultPaths.length) {
+        const toHide = pendingVaultPaths;
+        pendingVaultPaths = null;
+        hideInVault(toHide);
+      } else {
+        openVaultBrowser();
+      }
+    } else {
+      toast((res || "Wrong password").replace(/^ERR:/, ""));
+    }
+  }
+  function openVaultReset() {
+    closeSheets();
+    const st = getVaultStatus();
+    document.getElementById("vaultResetSub").textContent = st.maskedEmail
+      ? `Enter the recovery code emailed to ${st.maskedEmail}`
+      : "Enter the recovery code sent to your email";
+    document.getElementById("vaultResetCode").value = "";
+    document.getElementById("vaultResetNewPw").value = "";
+    document.getElementById("vaultResetBackdrop").classList.add("open");
+  }
+  function requestResetEmailHint() {
+    const res = androidBridge.vaultSendRecoveryEmail("");
+    if (res && res.startsWith("OK:")) toast(`Opening email for ${res.slice(3)}`);
+    else toast((res || "Email error").replace(/^ERR:/, ""));
+  }
+  function submitVaultReset() {
+    const code = document.getElementById("vaultResetCode").value;
+    const newPw = document.getElementById("vaultResetNewPw").value;
+    const res = androidBridge.vaultResetPassword(code, newPw);
+    if (res && res.startsWith("OK:")) {
+      lastRecoveryCode = res.slice(3);
+      closeSheets();
+      toast("Password reset! Save your new recovery code.");
+      document.getElementById("vaultRecoveryDisplay").textContent = lastRecoveryCode;
+      document.getElementById("vaultCodeBackdrop").classList.add("open");
+      refreshVaultBadge();
+    } else {
+      toast((res || "Reset failed").replace(/^ERR:/, ""));
+    }
+  }
+  function lockVaultAndExit() {
+    if (androidBridge?.vaultLock) androidBridge.vaultLock();
+    inVault = false;
+    toast("Vault locked");
+    goHome();
+  }
+  function hideInVault(paths) {
+    if (!paths || !paths.length) return;
+    if (!androidBridge?.vaultStatus) return toast("Private Vault available on Android APK");
+    const st = getVaultStatus();
+    if (!st.setup || !st.unlocked) {
+      pendingVaultPaths = paths;
+      openVaultEntry();
+      return;
+    }
+    toast("Encrypting into Vault...");
+    const res = androidBridge.vaultHideFiles(JSON.stringify(paths));
+    if (res && res.startsWith("OK:")) {
+      toast(`Encrypted ${res.slice(3)} file(s) in Vault`);
+      refreshStorage();
+      refreshVaultBadge();
+      refreshCurrentView();
+    } else {
+      toast((res || "Vault error").replace(/^ERR:/, ""));
+    }
+  }
+  function multiVaultHide() {
+    const paths = Array.from(selectedPaths);
+    if (!paths.length) return toast("No items selected");
+    const filesOnly = (document.getElementById("browserList")?._items || [])
+      .filter(i => !i.is_dir && selectedPaths.has(i.path))
+      .map(i => i.path);
+    if (!filesOnly.length) return toast("Select files (not folders) for Vault");
+    exitSelectMode();
+    hideInVault(filesOnly);
+  }
+  function openVaultBrowser() {
+    inVault = true; inTrash = false; activeCategory = null; pathStack = [];
+    setHeaderMode(true, "Private Vault");
+    document.getElementById("crumbsBar").style.display = "none";
+    document.getElementById("segBar").style.display = "none";
+    document.getElementById("sortBtn").style.display = "none";
+    document.getElementById("selectToggleBtn").style.display = "none";
+    document.getElementById("emptyBinBtn").style.display = "none";
+    document.getElementById("lockVaultBtn").style.display = "inline-flex";
+    const items = JSON.parse(androidBridge.vaultList() || "[]");
+    renderVaultList(items);
+  }
+  function renderVaultList(entries) {
+    const el = document.getElementById("browserList");
+    document.getElementById("browserCount").textContent = `${entries.length} encrypted file${entries.length === 1 ? "" : "s"}`;
+    if (!entries.length) {
+      el.innerHTML = `<div class="card row" style="justify-content:center;color:var(--muted);">Vault is empty — hide files via ⋮ → Move to Vault</div>`;
+      return;
+    }
+    el.innerHTML = entries.map((e, i) => `
+      <div class="row card" style="animation-delay:${Math.min(i,10)*18}ms" onclick="vaultPreview('${e.id.replace(/'/g,"\\'")}')">
+        <div class="thumb-wrap vault-lock-ico">${iconSvg({ is_dir: false, ext: e.ext || "" })}</div>
+        <div class="row-meta">
+          <h4>${escHtml(e.name)}</h4>
+          <p>AES-128 • ${escHtml((e.ext || "file").toUpperCase())} • ${fmtSize(e.size)}</p>
+        </div>
+        <div class="row-actions">
+          <button class="mini-btn restore" onclick="event.stopPropagation(); vaultRestoreItem('${e.id.replace(/'/g,"\\'")}')">Unhide</button>
+          <button class="mini-btn del" onclick="event.stopPropagation(); vaultDeleteItem('${e.id.replace(/'/g,"\\'")}')">Delete</button>
+        </div>
+      </div>`).join("");
+  }
+  function vaultPreview(id) {
+    const res = androidBridge.vaultOpenPreview(id);
+    if (res && res !== "OK") toast(res.replace(/^ERR:/, ""));
+  }
+  function vaultRestoreItem(id) {
+    const res = androidBridge.vaultRestore(id);
+    if (res && res.startsWith("OK:")) {
+      toast(`Restored ${res.slice(3)}`);
+      refreshStorage(); refreshVaultBadge();
+      openVaultBrowser();
+    } else toast((res || "Restore failed").replace(/^ERR:/, ""));
+  }
+  function vaultDeleteItem(id) {
+    if (!confirm("Permanently delete this encrypted file?")) return;
+    const res = androidBridge.vaultDelete(id);
+    if (res === "OK") {
+      toast("Deleted from Vault");
+      refreshVaultBadge();
+      openVaultBrowser();
+    } else toast((res || "Delete failed").replace(/^ERR:/, ""));
+  }
+
   /* Live Storage, Category Rings & Badge */
   const RING_CIRC = 87.96;
   let lastStorageInfo = { total_bytes: 0, used_bytes: 0, free_bytes: 0, used_percent: 0 };
@@ -2199,6 +2516,7 @@
   async function loadHome() {
     await refreshStorage();
     await refreshTrashBadge();
+    refreshVaultBadge();
     refreshBreakdown();
     if (showRecents) {
       renderList("recentList", (await callRust("scan_category", { category: "recents" })).slice(0, 6));
@@ -2212,16 +2530,18 @@
     document.getElementById("navHome").classList.toggle("active", !browser);
     document.getElementById("navFiles").classList.toggle("active", browser && !inTrash);
     document.getElementById("leftBtn").classList.toggle("hidden-btn", !browser);
-    if (!inTrash) {
+    if (!inTrash && !inVault) {
       document.getElementById("segBar").style.display = "grid";
       document.getElementById("sortBtn").style.display = "inline-flex";
       document.getElementById("selectToggleBtn").style.display = "inline-flex";
       document.getElementById("emptyBinBtn").style.display = "none";
-    } else {
+      document.getElementById("lockVaultBtn").style.display = "none";
+    } else if (inTrash) {
       document.getElementById("selectToggleBtn").style.display = "none";
+      document.getElementById("lockVaultBtn").style.display = "none";
     }
     const gsw = document.getElementById("gridSliderWrap");
-    if (gsw) gsw.classList.toggle("show", viewMode === "grid" && browser && !inTrash);
+    if (gsw) gsw.classList.toggle("show", viewMode === "grid" && browser && !inTrash && !inVault);
   }
   async function openBrowser(path, title) {
     inTrash = false; activeCategory = null; currentPath = path;
@@ -2245,12 +2565,12 @@
     if (tab === "storage") openBrowser(currentPath, "Storage");
     else { activeCategory = "recents"; renderBreadcrumbs(); renderList("browserList", await callRust("scan_category", { category: "recents" })); }
   }
-  function goHome() { inTrash = false; activeCategory = null; pathStack = []; setHeaderMode(false, "Rustfiles"); loadHome(); }
+  function goHome() { inTrash = false; inVault = false; activeCategory = null; pathStack = []; setHeaderMode(false, "Rustfiles"); loadHome(); }
 
   /* Modals & Events */
   function openSettings() { document.getElementById("settingsBackdrop").classList.add("open"); }
   function closeSheets() {
-    ["folderBackdrop","renameBackdrop","actionBackdrop","detailsBackdrop","settingsBackdrop","sortBackdrop"]
+    ["folderBackdrop","renameBackdrop","actionBackdrop","detailsBackdrop","settingsBackdrop","sortBackdrop","vaultSetupBackdrop","vaultCodeBackdrop","vaultUnlockBackdrop","vaultResetBackdrop"]
       .forEach(id => document.getElementById(id).classList.remove("open"));
   }
   document.getElementById("openRootCard").onclick = () => openBrowser(currentRoot, "Storage");
