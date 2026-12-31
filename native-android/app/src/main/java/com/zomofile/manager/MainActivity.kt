@@ -149,11 +149,15 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
 
     var darkMode by remember { mutableStateOf(prefs.getBoolean("dark", false)) }
     var glassMode by remember { mutableStateOf(prefs.getBoolean("glass", false)) }
+    var frostOpacity by remember { mutableFloatStateOf(prefs.getFloat("frost_opacity", 0.82f).coerceIn(0.48f, 0.95f)) }
+    var frostGlow by remember { mutableFloatStateOf(prefs.getFloat("frost_glow", 0.58f).coerceIn(0.20f, 1.0f)) }
     var accentKey by remember { mutableStateOf(prefs.getString("accent", "purple") ?: "purple") }
     var showHidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
     var showRecents by remember { mutableStateOf(prefs.getBoolean("recents", true)) }
     var gridView by remember { mutableStateOf(prefs.getBoolean("grid", false)) }
     var gridCols by remember { mutableIntStateOf(prefs.getInt("grid_cols", 2).coerceIn(2, 5)) }
+    var showGridSlider by remember { mutableStateOf(false) }
+    var gridSliderTick by remember { mutableIntStateOf(0) }
     var sortKey by remember { mutableStateOf(SortKey.entries.firstOrNull { it.name == prefs.getString("sort", "NAME") } ?: SortKey.NAME) }
     var sortAsc by remember { mutableStateOf(prefs.getBoolean("sort_asc", true)) }
 
@@ -383,11 +387,20 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         }
     }
 
+    // Auto-hide Grid Columns slider after 2.6s of inactivity
+    LaunchedEffect(showGridSlider, gridSliderTick) {
+        if (showGridSlider) {
+            delay(2600)
+            showGridSlider = false
+        }
+    }
+
     // Root Layout
     val reducedMotion = LocalReducedMotion.current
+    CompositionLocalProvider(LocalFrostOpacity provides frostOpacity, LocalFrostTint provides frostGlow) {
     Box(Modifier.fillMaxSize().background(colors.bg)) {
-        // GPU-accelerated drifting iridescent ambient orbs (60/90/120 Hz)
-        LiquidGlassAmbientBackground(colors = colors, darkMode = darkMode, enabled = glassMode)
+        // Silky 90/120 Hz radial-gradient ambient orbs (zero full-screen blur overhead)
+        LiquidGlassAmbientBackground(colors = colors, darkMode = darkMode, enabled = glassMode, tintStrength = frostGlow)
 
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             // Top Bar
@@ -421,7 +434,9 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     modifier = Modifier.weight(1f)
                 )
                 IconBtn(if (gridView) Icons.Rounded.ViewList else Icons.Rounded.GridView, colors, darkMode, glassMode) {
-                    gridView = !gridView; prefs.edit().putBoolean("grid", gridView).apply()
+                    gridView = !gridView
+                    prefs.edit().putBoolean("grid", gridView).apply()
+                    if (gridView) { showGridSlider = true; gridSliderTick++ } else showGridSlider = false
                 }
                 Spacer(Modifier.width(8.dp))
                 IconBtn(if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, colors, darkMode, glassMode) {
@@ -440,7 +455,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(18.dp), elevation = 8.dp)
+                        .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(18.dp))
                 ) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -507,6 +522,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         items = browserItems,
                         gridView = gridView,
                         gridCols = gridCols,
+                        showGridSlider = showGridSlider,
                         sortKey = sortKey,
                         sortAsc = sortAsc,
                         selectMode = selectMode,
@@ -516,7 +532,10 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                             recentsTab = toRecents
                             if (toRecents) openCategory("recents", "Recents") else openDir(currentPath, "Storage")
                         },
-                        onGridColsChange = { gridCols = it; prefs.edit().putInt("grid_cols", it).apply() },
+                        onGridColsChange = {
+                            gridCols = it; prefs.edit().putInt("grid_cols", it).apply()
+                            showGridSlider = true; gridSliderTick++
+                        },
                         onToggleSelect = { selectMode = !selectMode; if (!selectMode) selectedPaths = emptySet() },
                         onOpenSort = { showSort = true },
                         onItemClick = { entry ->
@@ -609,38 +628,60 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             }
         }
 
-        // Floating Multi-Select Bar
+        // Floating Multi-Select Bar (horizontally scrollable so Trash is NEVER clipped!)
         AnimatedVisibility(
             visible = selectMode && selectedPaths.isNotEmpty(),
-            enter = slideInVertically(bouncySpring()) { it } + fadeIn(),
+            enter = slideInVertically(LiquidPhysics.morphSpring(reducedMotion)) { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 86.dp, start = 14.dp, end = 14.dp)
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 86.dp, start = 12.dp, end = 12.dp)
         ) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF1E1B3A))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xF01C1936))
+                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text("${selectedPaths.size}", color = Color.White, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 6.dp))
                 SmallBarBtn("All") {
                     selectedPaths = if (selectedPaths.size == browserItems.size) emptySet() else browserItems.map { it.path }.toSet()
                 }
-                SmallBarBtn("Share") { FileActions.share(ctx, selectedPaths.toList()); selectMode = false; selectedPaths = emptySet() }
+                SmallBarBtn("Share") {
+                    val l = selectedPaths.toList()
+                    FileActions.share(ctx, l); selectMode = false; selectedPaths = emptySet()
+                }
                 SmallBarBtn("Zip") {
                     val list = selectedPaths.toList()
                     scope.launch {
                         val res = withContext(Dispatchers.IO) { FileActions.compressToZip(list, File(currentPath, "Rustfiles_${System.currentTimeMillis() % 10000}.zip")) }
                         res.onSuccess { toast("Created ${it.name}"); selectMode = false; selectedPaths = emptySet(); openDir(currentPath, browserTitle) }
+                            .onFailure { toast(it.message ?: "ZIP failed") }
                     }
                 }
-                SmallBarBtn("Vault") { val l = selectedPaths.toList(); selectMode = false; selectedPaths = emptySet(); hideInVault(l) }
-                SmallBarBtn("Copy") { clipMode = "copy"; clipPaths = selectedPaths.toList(); selectMode = false; selectedPaths = emptySet() }
+                SmallBarBtn("Vault") {
+                    val l = selectedPaths.toList(); selectMode = false; selectedPaths = emptySet(); hideInVault(l)
+                }
+                SmallBarBtn("Copy") {
+                    clipMode = "copy"; clipPaths = selectedPaths.toList(); selectMode = false; selectedPaths = emptySet(); toast("Tap Paste in destination")
+                }
+                SmallBarBtn("Move") {
+                    clipMode = "move"; clipPaths = selectedPaths.toList(); selectMode = false; selectedPaths = emptySet(); toast("Tap Paste in destination")
+                }
                 SmallBarBtn("Trash", danger = true) {
                     val list = selectedPaths.toList()
                     scope.launch {
-                        withContext(Dispatchers.IO) { list.forEach { RustCore.moveToTrash(it) } }
-                        toast("Moved ${list.size} to bin"); selectMode = false; selectedPaths = emptySet(); refreshStats()
+                        var moved = 0
+                        var lastErr: String? = null
+                        withContext(Dispatchers.IO) {
+                            list.forEach { p ->
+                                val r = RustCore.moveToTrash(p)
+                                if (r.startsWith("OK")) moved++ else lastErr = r.removePrefix("ERR:")
+                            }
+                        }
+                        if (moved > 0) toast("Moved $moved item(s) to Recycle Bin")
+                        else toast(lastErr ?: "Could not move to Recycle Bin")
+                        selectMode = false; selectedPaths = emptySet(); refreshStats()
                         if (activeCategory != null) openCategory(activeCategory!!, browserTitle) else openDir(currentPath, browserTitle)
                     }
                 }
@@ -705,6 +746,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             TextViewerOverlay(name, content, onClose = { closeViewer() })
         }
     }
+    }
 
     // Settings Modal
     if (showSettings) {
@@ -715,8 +757,30 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ToggleRow("Dark Mode", "Light & deep indigo theme", darkMode, colors) {
                     darkMode = it; prefs.edit().putBoolean("dark", it).apply()
                 }
-                ToggleRow("Frosted Glass", "Translucent blur over ambient orbs", glassMode, colors) {
+                ToggleRow("Frosted Glass", "Creamy translucent glass over glow", glassMode, colors) {
                     glassMode = it; prefs.edit().putBoolean("glass", it).apply()
+                }
+                AnimatedVisibility(visible = glassMode) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Frost Opacity", color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${(frostOpacity * 100).toInt()}%", color = colors.muted, fontSize = 12.sp)
+                        }
+                        Slider(
+                            value = frostOpacity,
+                            onValueChange = { frostOpacity = it; prefs.edit().putFloat("frost_opacity", it).apply() },
+                            valueRange = 0.50f..0.95f
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Ambient Glow", color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${(frostGlow * 100).toInt()}%", color = colors.muted, fontSize = 12.sp)
+                        }
+                        Slider(
+                            value = frostGlow,
+                            onValueChange = { frostGlow = it; prefs.edit().putFloat("frost_glow", it).apply() },
+                            valueRange = 0.20f..1.0f
+                        )
+                    }
                 }
                 ToggleRow("Show Hidden Files", "Reveal dot-files in folders", showHidden, colors) {
                     showHidden = it; prefs.edit().putBoolean("hidden", it).apply()
@@ -770,7 +834,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Check for Updates", color = colors.text, fontWeight = FontWeight.Bold)
-                        Text("Rustfiles v2.0.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
+                        Text("Rustfiles v2.2.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
                     }
                     Text(updateStatus, color = colors.accent.p1, fontWeight = FontWeight.Bold)
                 }
@@ -1014,7 +1078,7 @@ private fun IconBtn(icon: ImageVector, colors: RfColors, darkMode: Boolean = fal
         modifier = Modifier
             .size(40.dp)
             .liquidPress(onClick = onClick, pressScaleX = 0.86f, pressScaleY = 0.84f)
-            .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(14.dp), elevation = 6.dp),
+            .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, null, tint = colors.text, modifier = Modifier.size(20.dp))
@@ -1059,7 +1123,7 @@ private fun FloatingBottomNav(
         modifier = modifier
             .fillMaxWidth()
             .height(66.dp)
-            .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(26.dp), elevation = 18.dp)
+            .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(26.dp))
     ) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 8.dp),
@@ -1214,11 +1278,11 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
     val reduced = LocalReducedMotion.current
     val sweep by animateFloatAsState(fraction * 360f, LiquidPhysics.morphSpring(reduced), label = "ring")
     val pct = (fraction * 100).toInt()
-    val isDark = colors.bg.red < 0.2f
+    val isDark = colors.isDark
     Row(
         modifier
-            .liquidPress(onClick = onClick, pressScaleX = 0.93f, pressScaleY = 0.90f)
-            .liquidGlass(colors, isDark, glassMode = true, shape = RoundedCornerShape(22.dp), elevation = 8.dp)
+            .liquidPress(onClick = onClick, pressScaleX = 0.95f, pressScaleY = 0.92f)
+            .liquidGlass(colors, isDark, glassMode = true, shape = RoundedCornerShape(22.dp))
             .padding(11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1243,12 +1307,12 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
 
 @Composable
 private fun QuickCard(title: String, sub: String, badge: String, icon: ImageVector, tint: Color, colors: RfColors, onClick: () -> Unit) {
-    val isDark = colors.bg.red < 0.2f
+    val isDark = colors.isDark
     Row(
         Modifier
             .fillMaxWidth()
-            .liquidPress(onClick = onClick, pressScaleX = 0.95f, pressScaleY = 0.92f)
-            .liquidGlass(colors, isDark, glassMode = true, shape = RoundedCornerShape(20.dp), elevation = 8.dp)
+            .liquidPress(onClick = onClick, pressScaleX = 0.96f, pressScaleY = 0.94f)
+            .liquidGlass(colors, isDark, glassMode = true, shape = RoundedCornerShape(20.dp))
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1276,6 +1340,7 @@ private fun BrowserView(
     items: List<FileEntry>,
     gridView: Boolean,
     gridCols: Int,
+    showGridSlider: Boolean,
     sortKey: SortKey,
     sortAsc: Boolean,
     selectMode: Boolean,
@@ -1331,7 +1396,7 @@ private fun BrowserView(
             Spacer(Modifier.width(6.dp))
             SmallPill("${sortKey.label} ${if (sortAsc) "↑" else "↓"}", colors, onOpenSort)
         }
-        AnimatedVisibility(visible = gridView) {
+        AnimatedVisibility(visible = gridView && showGridSlider) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(colors.surface)
                     .border(1.dp, colors.border, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1450,18 +1515,17 @@ private fun FileRowCard(
     onAction: (String, FileEntry) -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val isDark = colors.bg.red < 0.2f
+    val isDark = colors.isDark
     Row(
         Modifier
             .fillMaxWidth()
-            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.96f, pressScaleY = 0.93f)
+            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.97f, pressScaleY = 0.95f)
             .liquidGlass(
                 colors = colors,
                 darkMode = isDark,
                 glassMode = true,
                 shape = RoundedCornerShape(20.dp),
-                elevation = if (selected) 10.dp else 5.dp,
-                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.20f) else null
+                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.22f) else null
             )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1499,18 +1563,17 @@ private fun FileGridCard(
     onAction: (String, FileEntry) -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val isDark = colors.bg.red < 0.2f
+    val isDark = colors.isDark
     Column(
         Modifier
             .fillMaxWidth()
-            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.93f, pressScaleY = 0.90f)
+            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.95f, pressScaleY = 0.92f)
             .liquidGlass(
                 colors = colors,
                 darkMode = isDark,
                 glassMode = true,
                 shape = RoundedCornerShape(20.dp),
-                elevation = if (selected) 10.dp else 5.dp,
-                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.20f) else null
+                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.22f) else null
             )
             .padding(7.dp),
         horizontalAlignment = Alignment.CenterHorizontally

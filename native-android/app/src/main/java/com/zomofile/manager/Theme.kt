@@ -1,7 +1,5 @@
 package com.zomofile.manager
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.ui.graphics.Color
 
 data class AccentPalette(val key: String, val p1: Color, val p2: Color, val p3: Color)
@@ -25,25 +23,58 @@ data class RfColors(
     val muted: Color,
     val border: Color,
     val navBg: Color,
+    val isDark: Boolean,
     val accent: AccentPalette
 )
 
+/**
+ * High-contrast, WCAG-readable palettes across all 4 modes:
+ * Light, Dark, Light + Frosted Glass, Dark + Frosted Glass.
+ */
 fun rfColors(dark: Boolean, glass: Boolean, accent: AccentPalette): RfColors = when {
     dark && glass -> RfColors(
-        Color(0xFF0B0A18), Color(0x801E1C38), Color(0x702D2A52),
-        Color(0xFFF3F2FF), Color(0xFFA29EC9), Color(0x28FFFFFF), Color(0x9A1A1834), accent
+        bg = Color(0xFF0A0916),
+        surface = Color(0xCC1E1C38),
+        surface2 = Color(0xB82B284C),
+        text = Color(0xFFF8F7FF),
+        muted = Color(0xFFC2BEE3),
+        border = Color(0x36FFFFFF),
+        navBg = Color(0xCC1B1933),
+        isDark = true,
+        accent = accent
     )
     dark -> RfColors(
-        Color(0xFF0F0E1C), Color(0xFF19182D), Color(0xFF242240),
-        Color(0xFFF3F2FF), Color(0xFF9894BD), Color(0x24A78BFA), Color(0xF019182D), accent
+        bg = Color(0xFF0F0E1C),
+        surface = Color(0xFF1B1930),
+        surface2 = Color(0xFF282546),
+        text = Color(0xFFF8F7FF),
+        muted = Color(0xFFB4B0D6),
+        border = Color(0x28A78BFA),
+        navBg = Color(0xF51B1930),
+        isDark = true,
+        accent = accent
     )
     glass -> RfColors(
-        Color(0xFFEAE5FF), Color(0x99FFFFFF), Color(0x75FFFFFF),
-        Color(0xFF1E1B3A), Color(0xFF6D6990), Color(0xB8FFFFFF), Color(0xB8FFFFFF), accent
+        bg = Color(0xFFE6E1FC),
+        surface = Color(0xCCFFFFFF),
+        surface2 = Color(0xB8ECE9FA),
+        text = Color(0xFF121028),
+        muted = Color(0xFF4D4972),
+        border = Color(0xD8FFFFFF),
+        navBg = Color(0xD8FFFFFF),
+        isDark = false,
+        accent = accent
     )
     else -> RfColors(
-        Color(0xFFF5F4FB), Color(0xFFFFFFFF), Color(0xFFEFEDF8),
-        Color(0xFF1E1B3A), Color(0xFF8B88A8), Color(0x167250F5), Color(0xF2FFFFFF), accent
+        bg = Color(0xFFF5F4FB),
+        surface = Color(0xFFFFFFFF),
+        surface2 = Color(0xFFECEAF7),
+        text = Color(0xFF121028),
+        muted = Color(0xFF635F82),
+        border = Color(0x187250F5),
+        navBg = Color(0xF5FFFFFF),
+        isDark = false,
+        accent = accent
     )
 }
 

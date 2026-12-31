@@ -8,14 +8,18 @@ import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
+import android.os.Build
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import android.util.Size
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 
 object ThumbEngine {
-    private val memCache = object : LruCache<String, List<Bitmap>>(120) {}
+    private val memCache = object : LruCache<String, List<Bitmap>>(160) {}
 
     private fun cacheFile(context: Context, key: String): File {
         val dir = File(context.cacheDir, "rf_thumbs").apply { if (!exists()) mkdirs() }
@@ -48,52 +52,72 @@ object ThumbEngine {
 
     private fun loadImageThumb(context: Context, entry: FileEntry, key: String): Bitmap? = try {
         val cf = cacheFile(context, key)
-        if (cf.exists()) BitmapFactory.decodeFile(cf.absolutePath)
+        if (cf.exists() && cf.length() > 0L) BitmapFactory.decodeFile(cf.absolutePath)
         else {
             val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(entry.path, b)
-            val opts = BitmapFactory.Options().apply { inSampleSize = (maxOf(b.outWidth, b.outHeight) / 240).coerceAtLeast(1) }
+            val opts = BitmapFactory.Options().apply { inSampleSize = (maxOf(b.outWidth, b.outHeight) / 260).coerceAtLeast(1) }
             val raw = BitmapFactory.decodeFile(entry.path, opts) ?: return null
-            val scaled = scale(raw, 240)
-            FileOutputStream(cf).use { scaled.compress(Bitmap.CompressFormat.JPEG, 74, it) }
+            val scaled = scale(raw, 260)
+            FileOutputStream(cf).use { scaled.compress(Bitmap.CompressFormat.JPEG, 76, it) }
             scaled
         }
     } catch (_: Exception) { null }
 
     private fun loadVideoFrames(context: Context, entry: FileEntry, key: String): List<Bitmap> {
         val out = mutableListOf<Bitmap>()
-        val files = listOf(cacheFile(context, "$key|0"), cacheFile(context, "$key|1"), cacheFile(context, "$key|2"))
-        if (files.all { it.exists() }) {
-            files.forEach { BitmapFactory.decodeFile(it.absolutePath)?.let(out::add) }
-            return out
-        }
+        val files = listOf(cacheFile(context, "$key|v0"), cacheFile(context, "$key|v1"), cacheFile(context, "$key|v2"))
+        val cached = files.mapNotNull { if (it.exists() && it.length() > 0L) BitmapFactory.decodeFile(it.absolutePath) else null }
+        if (cached.isNotEmpty()) return cached
+
         val mmr = MediaMetadataRetriever()
         try {
             mmr.setDataSource(entry.path)
             val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val times = if (dur > 1500L) listOf(dur * 150L, dur * 450L, dur * 750L) else listOf(0L)
             times.forEachIndexed { idx, us ->
-                val raw = mmr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return@forEachIndexed
-                val scaled = scale(raw, 240)
-                FileOutputStream(files[idx]).use { scaled.compress(Bitmap.CompressFormat.JPEG, 70, it) }
-                out.add(scaled)
-                if (scaled !== raw) raw.recycle()
+                val raw = mmr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: mmr.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: mmr.frameAtTime
+                if (raw != null) {
+                    val scaled = scale(raw, 260)
+                    runCatching { FileOutputStream(files[idx]).use { scaled.compress(Bitmap.CompressFormat.JPEG, 72, it) } }
+                    out.add(scaled)
+                    if (scaled !== raw) raw.recycle()
+                }
             }
         } catch (_: Exception) { } finally { runCatching { mmr.release() } }
+
+        // Reliable Android system fallback for stubborn codecs/formats
+        if (out.isEmpty()) {
+            val fallback = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ThumbnailUtils.createVideoThumbnail(File(entry.path), Size(260, 260), CancellationSignal())
+                } else {
+                    @Suppress("DEPRECATION")
+                    ThumbnailUtils.createVideoThumbnail(entry.path, android.provider.MediaStore.Video.Thumbnails.MINI_KIND)
+                }
+            } catch (_: Exception) { null }
+            if (fallback != null) {
+                val scaled = scale(fallback, 260)
+                runCatching { FileOutputStream(files[0]).use { scaled.compress(Bitmap.CompressFormat.JPEG, 72, it) } }
+                out.add(scaled)
+            }
+        }
         return out
     }
 
     private fun loadPdfThumb(context: Context, entry: FileEntry, key: String): Bitmap? = try {
         val cf = cacheFile(context, key)
-        if (cf.exists()) BitmapFactory.decodeFile(cf.absolutePath)
+        if (cf.exists() && cf.length() > 0L) BitmapFactory.decodeFile(cf.absolutePath)
         else ParcelFileDescriptor.open(File(entry.path), ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             PdfRenderer(pfd).use { r ->
                 if (r.pageCount <= 0) null else r.openPage(0).use { page ->
-                    val w = 220
-                    val h = (page.height * (w.toFloat() / page.width.coerceAtLeast(1))).toInt().coerceIn(100, 320)
+                    val w = 240
+                    val h = (page.height * (w.toFloat() / page.width.coerceAtLeast(1))).toInt().coerceIn(110, 340)
                     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    FileOutputStream(cf).use { bmp.compress(Bitmap.CompressFormat.JPEG, 76, it) }
+                    FileOutputStream(cf).use { bmp.compress(Bitmap.CompressFormat.JPEG, 78, it) }
                     bmp
                 }
             }
@@ -102,7 +126,7 @@ object ThumbEngine {
 
     private fun loadApkThumb(context: Context, entry: FileEntry, key: String): Bitmap? = try {
         val cf = cacheFile(context, key)
-        if (cf.exists()) BitmapFactory.decodeFile(cf.absolutePath)
+        if (cf.exists() && cf.length() > 0L) BitmapFactory.decodeFile(cf.absolutePath)
         else {
             val pm = context.packageManager
             val ai = pm.getPackageArchiveInfo(entry.path, 0)?.applicationInfo ?: return null
