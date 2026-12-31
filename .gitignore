@@ -1,5 +1,14 @@
 # Build outputs
 src-tauri/target/
+native-core/target/
+native-android/app/build/
+native-android/build/
+native-android/.gradle/
+native-android/.kotlin/
+native-android/app/src/main/jniLibs/
+native-android/local.properties
+native-android/keystore.properties
+native-android/app/*.jks
 src-tauri/gen/android/app/build/
 src-tauri/gen/android/build/
 src-tauri/gen/android/.gradle/
