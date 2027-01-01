@@ -24,9 +24,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -85,7 +89,8 @@ object LiquidPhysics {
 }
 
 /**
- * Crisp elevated card surface; in Camo theme renders smoky obsidian glass with iridescent chromatic rim.
+ * Crisp elevated card surface; in Camo theme renders ultra-translucent liquid glass
+ * with chromatic RGB-split edge refraction and top-left specular highlights.
  */
 @Composable
 fun Modifier.rfCard(
@@ -96,34 +101,85 @@ fun Modifier.rfCard(
     val fillBrush = if (fillTint != null) {
         Brush.verticalGradient(listOf(fillTint, fillTint.copy(alpha = (fillTint.alpha * 0.85f))))
     } else if (colors.isCamo) {
-        Brush.verticalGradient(listOf(Color(0xD61A2431), Color(0xB80E141D)))
+        // Ultra-clear glass body inspired by CSS rgba(255,255,255,0.01) + subtle readability veil
+        Brush.verticalGradient(
+            listOf(
+                Color(0x28FFFFFF),
+                Color(0x12FFFFFF),
+                Color(0x1A0B1018)
+            )
+        )
     } else {
         Brush.verticalGradient(listOf(colors.surface, colors.surface))
     }
 
-    val rim = if (colors.isCamo) {
-        Brush.linearGradient(
-            colors = listOf(
-                Color(0xB0FFFFFF),
-                Color(0x7067E8F9),
-                Color(0x66A78BFA),
-                Color(0x55F9A8D4),
-                Color(0x88FFFFFF)
-            )
-        )
+    return if (colors.isCamo) {
+        this
+            .clip(shape)
+            .background(fillBrush, shape)
+            .drawWithCache {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                // Inner top-left caustic glow (inset 0 0 12px rgba(255,255,255,0.2))
+                val caustic = Brush.radialGradient(
+                    colors = listOf(Color(0x36FFFFFF), Color(0x0EFFFFFF), Color.Transparent),
+                    center = Offset(size.width * 0.14f, size.height * 0.08f),
+                    radius = (maxOf(size.width, size.height) * 0.72f).coerceAtLeast(1f)
+                )
+                // Outer 1px glass rim (inset 0 0 0 1px rgba(255,255,255,0.15))
+                val baseRim = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0x88FFFFFF),
+                        Color(0x30FFFFFF),
+                        Color(0x22FFFFFF),
+                        Color(0x55FFFFFF)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+                // Chromatic RGB dispersion split inspired by SVG #lg-filter (144/142/140)
+                val chromaRim = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0x80FFFFFF),
+                        Color(0x45FF6B9D),
+                        Color(0x4567E8F9),
+                        Color(0x40A78BFA),
+                        Color(0x66FFFFFF)
+                    ),
+                    start = Offset(0f, size.height * 0.15f),
+                    end = Offset(size.width, size.height * 0.85f)
+                )
+                // Sharp top-left specular bevel (inset 1.5px 1.5px 0 rgba(255,255,255,0.5))
+                val specular = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0x99FFFFFF),
+                        Color(0x28FFFFFF),
+                        Color.Transparent,
+                        Color(0x26FFFFFF)
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width * 0.9f, size.height * 0.9f)
+                )
+                onDrawWithContent {
+                    drawContent()
+                    drawOutline(outline = outline, brush = caustic)
+                    drawOutline(outline = outline, brush = chromaRim, style = Stroke(width = 2.0.dp.toPx()))
+                    drawOutline(outline = outline, brush = baseRim, style = Stroke(width = 1.0.dp.toPx()))
+                    drawOutline(outline = outline, brush = specular, style = Stroke(width = 1.3.dp.toPx()))
+                }
+            }
     } else {
-        Brush.linearGradient(
+        val rim = Brush.linearGradient(
             colors = listOf(
                 if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.85f),
                 colors.accent.p1.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
                 colors.border
             )
         )
+        this
+            .clip(shape)
+            .background(fillBrush, shape)
+            .border(width = 0.9.dp, brush = rim, shape = shape)
     }
-    return this
-        .clip(shape)
-        .background(fillBrush, shape)
-        .border(width = if (colors.isCamo) 1.0.dp else 0.9.dp, brush = rim, shape = shape)
 }
 
 /**
