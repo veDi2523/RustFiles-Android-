@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -944,7 +945,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Check for Updates", color = colors.text, fontWeight = FontWeight.Bold)
-                        Text("Rustfiles v2.5.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
+                        Text("Rustfiles v2.6.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
                     }
                     Text(updateStatus, color = colors.accent.p1, fontWeight = FontWeight.Bold)
                 }
@@ -1346,9 +1347,12 @@ private fun HomeView(
                     .padding(20.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(50.dp).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(Color(0xFFF9A8D4), Color(0xFFEC4899)))), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Folder, null, tint = Color.White, modifier = Modifier.size(28.dp))
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.ic_cat_myfile),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(54.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                    )
                     Spacer(Modifier.width(14.dp))
                     Column {
                         Text("Device Storage", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
@@ -1368,19 +1372,19 @@ private fun HomeView(
         }
         item {
             val cats = listOf(
-                Triple("picture", "Picture", Triple(Icons.Rounded.Image, Color(0xFFEC4899), breakdown.pictureBytes)),
-                Triple("video", "Video", Triple(Icons.Rounded.Videocam, Color(0xFFF97316), breakdown.videoBytes)),
-                Triple("audio", "Audio", Triple(Icons.Rounded.MusicNote, Color(0xFF7C3AED), breakdown.audioBytes)),
-                Triple("docs", "Docs", Triple(Icons.Rounded.Description, Color(0xFF4F46E5), breakdown.docsBytes)),
-                Triple("storage", "My File", Triple(Icons.Rounded.Folder, Color(0xFF38BDF8), storage.usedBytes)),
-                Triple("apps", "Apps", Triple(Icons.Rounded.Apps, Color(0xFF14B8A6), breakdown.appsBytes))
+                Triple("picture", "Picture", Triple(R.drawable.ic_cat_picture, Color(0xFFEC4899), breakdown.pictureBytes)),
+                Triple("video", "Video", Triple(R.drawable.ic_cat_video, Color(0xFFF97316), breakdown.videoBytes)),
+                Triple("audio", "Audio", Triple(R.drawable.ic_cat_audio, Color(0xFF7C3AED), breakdown.audioBytes)),
+                Triple("docs", "Docs", Triple(R.drawable.ic_cat_docs, Color(0xFF4F46E5), breakdown.docsBytes)),
+                Triple("storage", "My File", Triple(R.drawable.ic_cat_myfile, Color(0xFF38BDF8), storage.usedBytes)),
+                Triple("apps", "Apps", Triple(R.drawable.ic_cat_apps, Color(0xFF14B8A6), breakdown.appsBytes))
             )
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 cats.chunked(2).forEach { pair ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         pair.forEach { (key, title, meta) ->
-                            val (icon, tint, bytes) = meta
-                            CategoryCard(title, fmtSize(bytes), (bytes / total).coerceIn(0f, 1f), icon, tint, colors, Modifier.weight(1f)) {
+                            val (iconRes, tint, bytes) = meta
+                            CategoryCard(title, fmtSize(bytes), (bytes / total).coerceIn(0f, 1f), iconRes, tint, colors, Modifier.weight(1f)) {
                                 if (key == "storage") onOpenStorage() else onOpenCategory(key, title)
                             }
                         }
@@ -1389,18 +1393,18 @@ private fun HomeView(
             }
         }
         item {
-            QuickCard("Recents", "Recently modified files across storage", "Open", Icons.Rounded.History, Color(0xFF0EA5E9), colors) {
+            QuickCard("Recents", "Recently modified files across storage", "Open", R.drawable.ic_cat_recent, Color(0xFF0EA5E9), colors) {
                 onOpenCategory("recents", "Recents")
             }
         }
         item {
-            QuickCard("Private Vault", "AES-128 encrypted • Hidden from apps", if (!vaultStatus.setup) "Setup" else if (vaultStatus.unlocked) "${vaultStatus.count} items" else "Locked", Icons.Rounded.Lock, colors.accent.p1, colors, onOpenVault)
+            QuickCard("Private Vault", "AES-128 encrypted • Hidden from apps", if (!vaultStatus.setup) "Setup" else if (vaultStatus.unlocked) "${vaultStatus.count} items" else "Locked", R.drawable.ic_cat_vault, colors.accent.p1, colors, onOpenVault)
         }
         item {
-            QuickCard("Recycle Bin", "Restore or permanently delete", "$trashCount items", Icons.Rounded.DeleteOutline, Color(0xFFF43F5E), colors, onOpenTrash)
+            QuickCard("Recycle Bin", "Restore or permanently delete", "$trashCount items", R.drawable.ic_cat_trash, Color(0xFFF43F5E), colors, onOpenTrash)
         }
         item {
-            QuickCard("Storage Cleanup", "Large files, empty folders & duplicates", "Scan", Icons.Rounded.CleaningServices, Color(0xFF10B981), colors, onOpenCleanup)
+            QuickCard("Storage Cleanup", "Large files, empty folders & duplicates", "Scan", R.drawable.ic_cat_cleaner, Color(0xFF10B981), colors, onOpenCleanup)
         }
         if (showRecents && recents.isNotEmpty()) {
             item {
@@ -1417,7 +1421,7 @@ private fun HomeView(
 }
 
 @Composable
-private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon: ImageVector, tint: Color, colors: RfColors, modifier: Modifier, onClick: () -> Unit) {
+private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, iconRes: Int, tint: Color, colors: RfColors, modifier: Modifier, onClick: () -> Unit) {
     val reduced = LocalReducedMotion.current
     val speed = LocalAnimSpeed.current
     val bounce = LocalBounciness.current
@@ -1430,9 +1434,12 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
             .padding(11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(tint.copy(alpha = 0.9f)), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(19.dp))
-        }
+        Image(
+            painter = painterResource(iconRes),
+            contentDescription = title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+        )
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = colors.text, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1450,7 +1457,7 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
 }
 
 @Composable
-private fun QuickCard(title: String, sub: String, badge: String, icon: ImageVector, tint: Color, colors: RfColors, onClick: () -> Unit) {
+private fun QuickCard(title: String, sub: String, badge: String, iconRes: Int, tint: Color, colors: RfColors, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -1459,9 +1466,12 @@ private fun QuickCard(title: String, sub: String, badge: String, icon: ImageVect
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(tint), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
-        }
+        Image(
+            painter = painterResource(iconRes),
+            contentDescription = title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
+        )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = colors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
