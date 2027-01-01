@@ -85,7 +85,7 @@ object LiquidPhysics {
 }
 
 /**
- * Crisp elevated Material surface with subtle accent rim (zero blur/overdraw overhead).
+ * Crisp elevated card surface; in Camo theme renders smoky obsidian glass with iridescent chromatic rim.
  */
 @Composable
 fun Modifier.rfCard(
@@ -93,18 +93,37 @@ fun Modifier.rfCard(
     shape: Shape = RoundedCornerShape(20.dp),
     fillTint: Color? = null
 ): Modifier {
-    val fill = fillTint ?: colors.surface
-    val rim = Brush.linearGradient(
-        colors = listOf(
-            if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.85f),
-            colors.accent.p1.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
-            colors.border
+    val fillBrush = if (fillTint != null) {
+        Brush.verticalGradient(listOf(fillTint, fillTint.copy(alpha = (fillTint.alpha * 0.85f))))
+    } else if (colors.isCamo) {
+        Brush.verticalGradient(listOf(Color(0xD61A2431), Color(0xB80E141D)))
+    } else {
+        Brush.verticalGradient(listOf(colors.surface, colors.surface))
+    }
+
+    val rim = if (colors.isCamo) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xB0FFFFFF),
+                Color(0x7067E8F9),
+                Color(0x66A78BFA),
+                Color(0x55F9A8D4),
+                Color(0x88FFFFFF)
+            )
         )
-    )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.85f),
+                colors.accent.p1.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
+                colors.border
+            )
+        )
+    }
     return this
         .clip(shape)
-        .background(fill, shape)
-        .border(width = 0.9.dp, brush = rim, shape = shape)
+        .background(fillBrush, shape)
+        .border(width = if (colors.isCamo) 1.0.dp else 0.9.dp, brush = rim, shape = shape)
 }
 
 /**

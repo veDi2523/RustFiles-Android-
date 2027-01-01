@@ -154,7 +154,16 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     val scope = rememberCoroutineScope()
     val prefs = remember { ctx.getSharedPreferences("rustfiles_prefs", Context.MODE_PRIVATE) }
 
-    var darkMode by remember { mutableStateOf(prefs.getBoolean("dark", false)) }
+    var appTheme by remember {
+        val saved = prefs.getString("theme", null)
+        val initial = when (saved) {
+            "LIGHT" -> AppTheme.LIGHT
+            "DARK" -> AppTheme.DARK
+            "CAMO" -> AppTheme.CAMO
+            else -> if (prefs.getBoolean("dark", false)) AppTheme.DARK else AppTheme.LIGHT
+        }
+        mutableStateOf(initial)
+    }
     var animSpeed by remember { mutableFloatStateOf(prefs.getFloat("anim_speed", 1.0f).coerceIn(0.5f, 2.0f)) }
     var bounciness by remember { mutableFloatStateOf(prefs.getFloat("bounciness", 0.65f).coerceIn(0.0f, 1.0f)) }
     var accentKey by remember { mutableStateOf(prefs.getString("accent", "purple") ?: "purple") }
@@ -168,7 +177,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     var sortKey by remember { mutableStateOf(SortKey.entries.firstOrNull { it.name == prefs.getString("sort", "NAME") } ?: SortKey.NAME) }
     var sortAsc by remember { mutableStateOf(prefs.getBoolean("sort_asc", true)) }
 
-    val colors = rfColors(darkMode, accentByKey(accentKey))
+    val colors = rfColors(appTheme, accentByKey(accentKey))
 
     var screen by remember { mutableStateOf(Screen.HOME) }
     var rootPath by remember { mutableStateOf("/storage/emulated/0") }
@@ -426,6 +435,16 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         LocalBounciness provides bounciness
     ) {
     Box(Modifier.fillMaxSize().background(colors.bg)) {
+        // Camo Theme smoky obsidian-iridescent background inspired by reference UI
+        if (colors.isCamo) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width; val h = size.height
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF0A1018), Color(0xFF060A10), Color(0xFF0B111A))))
+                drawCircle(Brush.radialGradient(listOf(Color(0x3338BDF8), Color.Transparent), Offset(w * 0.2f, h * 0.08f), w * 0.9f), w * 0.9f, Offset(w * 0.2f, h * 0.08f))
+                drawCircle(Brush.radialGradient(listOf(Color(0x28A78BFA), Color.Transparent), Offset(w * 0.88f, h * 0.35f), w * 0.8f), w * 0.8f, Offset(w * 0.88f, h * 0.35f))
+                drawCircle(Brush.radialGradient(listOf(Color(0x222DD4BF), Color.Transparent), Offset(w * 0.35f, h * 0.78f), w * 0.85f), w * 0.85f, Offset(w * 0.35f, h * 0.78f))
+            }
+        }
 
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             // Top Bar
@@ -476,6 +495,28 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         }
                         Spacer(Modifier.width(8.dp))
                     }
+                }
+                // Storage Cleaner icon right next to Search (top right)
+                if (screen != Screen.CLEANUP) {
+                    if (colors.isCamo) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .liquidPress(onClick = { openCleanup() }, pressScaleX = 0.84f, pressScaleY = 0.82f)
+                                .rfCard(colors, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_cat_cleaner),
+                                contentDescription = "Storage Cleanup",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                    } else {
+                        IconBtn(Icons.Rounded.CleaningServices, colors) { openCleanup() }
+                    }
+                    Spacer(Modifier.width(8.dp))
                 }
                 IconBtn(if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, colors) {
                     searchOpen = !searchOpen
@@ -819,10 +860,11 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             }
         }
 
-        // Gliding Morph Floating Bottom Navigation Bar
+        // Gliding Morph Floating Bottom Navigation Bar (+ button ONLY visible inside folders)
         FloatingBottomNav(
             colors = colors,
             activeIndex = when (screen) { Screen.HOME -> 0; Screen.BROWSER -> 1; else -> 0 },
+            showCreate = screen == Screen.BROWSER && activeCategory == null,
             onHome = { goHome() },
             onFiles = { openDir(rootPath, "Storage") },
             onCreate = { createIsFile = false; showCreate = true },
@@ -853,10 +895,29 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp).padding(bottom = 26.dp)) {
                 Text("Settings & Appearance", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(10.dp))
-                ToggleRow("Dark Mode", "Light & deep indigo theme", darkMode, colors) {
-                    darkMode = it; prefs.edit().putBoolean("dark", it).apply()
+                Text("Theme", color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppTheme.entries.forEach { t ->
+                        val active = appTheme == t
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .liquidPress(onClick = {
+                                    appTheme = t
+                                    prefs.edit().putString("theme", t.name).putBoolean("dark", t != AppTheme.LIGHT).apply()
+                                }, pressScaleX = 0.92f, pressScaleY = 0.90f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) colors.accent.p1 else colors.surface2)
+                                .border(1.dp, if (active) Color.Transparent else colors.border, RoundedCornerShape(14.dp))
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(t.label, color = if (active) Color.White else colors.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Animation Speed", color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -945,7 +1006,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Check for Updates", color = colors.text, fontWeight = FontWeight.Bold)
-                        Text("Rustfiles v2.6.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
+                        Text("Rustfiles v2.7.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
                     }
                     Text(updateStatus, color = colors.accent.p1, fontWeight = FontWeight.Bold)
                 }
@@ -1245,6 +1306,7 @@ private fun ToggleRow(title: String, sub: String, checked: Boolean, colors: RfCo
 private fun FloatingBottomNav(
     colors: RfColors,
     activeIndex: Int,
+    showCreate: Boolean,
     onHome: () -> Unit,
     onFiles: () -> Unit,
     onCreate: () -> Unit,
@@ -1255,25 +1317,31 @@ private fun FloatingBottomNav(
         modifier = modifier
             .fillMaxWidth()
             .height(66.dp)
-            .rfCard(colors, RoundedCornerShape(26.dp), fillTint = colors.navBg)
+            .rfCard(colors, RoundedCornerShape(32.dp), fillTint = colors.navBg)
     ) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            NavIcon(if (activeIndex == 0) Icons.Rounded.Home else Icons.Rounded.Home, activeIndex == 0, colors, onHome)
+            NavIcon(Icons.Rounded.Home, activeIndex == 0, colors, onHome)
             NavIcon(if (activeIndex == 1) Icons.Rounded.FolderOpen else Icons.Rounded.Folder, activeIndex == 1, colors, onFiles)
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .liquidPress(onClick = onCreate, pressScaleX = 0.80f, pressScaleY = 0.86f)
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p3)))
-                    .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(17.dp)),
-                contentAlignment = Alignment.Center
+            AnimatedVisibility(
+                visible = showCreate,
+                enter = fadeIn(LiquidPhysics.morphSpring()) + scaleIn(LiquidPhysics.tactileSpring(), initialScale = 0.4f),
+                exit = fadeOut() + scaleOut(targetScale = 0.4f)
             ) {
-                Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(27.dp))
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .liquidPress(onClick = onCreate, pressScaleX = 0.80f, pressScaleY = 0.86f)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p3)))
+                        .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(27.dp))
+                }
             }
             NavIcon(Icons.Rounded.Settings, false, colors, onSettings)
         }
@@ -1337,26 +1405,37 @@ private fun HomeView(
             }
         }
         item {
-            Column(
-                Modifier
-                    .fillMaxWidth()
+            val heroModifier = if (colors.isCamo) {
+                Modifier.fillMaxWidth()
+                    .liquidPress(onClick = onOpenStorage, pressScaleX = 0.96f, pressScaleY = 0.94f)
+                    .rfCard(colors, RoundedCornerShape(28.dp))
+                    .padding(20.dp)
+            } else {
+                Modifier.fillMaxWidth()
                     .liquidPress(onClick = onOpenStorage, pressScaleX = 0.96f, pressScaleY = 0.94f)
                     .clip(RoundedCornerShape(28.dp))
                     .background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p2, colors.accent.p3)))
                     .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(28.dp))
                     .padding(20.dp)
-            ) {
+            }
+            Column(heroModifier) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_cat_myfile),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(54.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                    )
+                    if (colors.isCamo) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_cat_myfile),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
+                        )
+                    } else {
+                        Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(Color(0xFFF9A8D4), Color(0xFFEC4899)))), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Folder, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                        }
+                    }
                     Spacer(Modifier.width(14.dp))
                     Column {
                         Text("Device Storage", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("${fmtSize(storage.freeBytes)} free", color = Color.White.copy(alpha = 0.88f), fontSize = 12.sp)
+                        Text("${fmtSize(storage.freeBytes)} free", color = if (colors.isCamo) Color(0xFF93C5FD) else Color.White.copy(alpha = 0.88f), fontSize = 12.sp)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -1365,27 +1444,32 @@ private fun HomeView(
                     Text("${storage.usedPercent.toInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Spacer(Modifier.height(8.dp))
-                Box(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.24f))) {
-                    Box(Modifier.fillMaxWidth(pctAnim).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(Color(0xFF5EEAD4), Color(0xFF99F6E4)))))
+                Box(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.20f))) {
+                    val barBrush = if (colors.isCamo) {
+                        Brush.horizontalGradient(listOf(Color(0xFF3B82F6), Color(0xFF67E8F9)))
+                    } else {
+                        Brush.horizontalGradient(listOf(Color(0xFF5EEAD4), Color(0xFF99F6E4)))
+                    }
+                    Box(Modifier.fillMaxWidth(pctAnim).fillMaxHeight().clip(CircleShape).background(barBrush))
                 }
             }
         }
         item {
+            data class CatMeta(val key: String, val title: String, val iconRes: Int, val vec: ImageVector, val tint: Color, val bytes: Long)
             val cats = listOf(
-                Triple("picture", "Picture", Triple(R.drawable.ic_cat_picture, Color(0xFFEC4899), breakdown.pictureBytes)),
-                Triple("video", "Video", Triple(R.drawable.ic_cat_video, Color(0xFFF97316), breakdown.videoBytes)),
-                Triple("audio", "Audio", Triple(R.drawable.ic_cat_audio, Color(0xFF7C3AED), breakdown.audioBytes)),
-                Triple("docs", "Docs", Triple(R.drawable.ic_cat_docs, Color(0xFF4F46E5), breakdown.docsBytes)),
-                Triple("storage", "My File", Triple(R.drawable.ic_cat_myfile, Color(0xFF38BDF8), storage.usedBytes)),
-                Triple("apps", "Apps", Triple(R.drawable.ic_cat_apps, Color(0xFF14B8A6), breakdown.appsBytes))
+                CatMeta("picture", "Picture", R.drawable.ic_cat_picture, Icons.Rounded.Image, Color(0xFFEC4899), breakdown.pictureBytes),
+                CatMeta("video", "Video", R.drawable.ic_cat_video, Icons.Rounded.Videocam, Color(0xFFF97316), breakdown.videoBytes),
+                CatMeta("audio", "Audio", R.drawable.ic_cat_audio, Icons.Rounded.MusicNote, Color(0xFF7C3AED), breakdown.audioBytes),
+                CatMeta("docs", "Docs", R.drawable.ic_cat_docs, Icons.Rounded.Description, Color(0xFF4F46E5), breakdown.docsBytes),
+                CatMeta("storage", "My File", R.drawable.ic_cat_myfile, Icons.Rounded.Folder, Color(0xFF38BDF8), storage.usedBytes),
+                CatMeta("apps", "Apps", R.drawable.ic_cat_apps, Icons.Rounded.Apps, Color(0xFF14B8A6), breakdown.appsBytes)
             )
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 cats.chunked(2).forEach { pair ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        pair.forEach { (key, title, meta) ->
-                            val (iconRes, tint, bytes) = meta
-                            CategoryCard(title, fmtSize(bytes), (bytes / total).coerceIn(0f, 1f), iconRes, tint, colors, Modifier.weight(1f)) {
-                                if (key == "storage") onOpenStorage() else onOpenCategory(key, title)
+                        pair.forEach { c ->
+                            CategoryCard(c.title, fmtSize(c.bytes), (c.bytes / total).coerceIn(0f, 1f), c.iconRes, c.vec, c.tint, colors, Modifier.weight(1f)) {
+                                if (c.key == "storage") onOpenStorage() else onOpenCategory(c.key, c.title)
                             }
                         }
                     }
@@ -1393,18 +1477,16 @@ private fun HomeView(
             }
         }
         item {
-            QuickCard("Recents", "Recently modified files across storage", "Open", R.drawable.ic_cat_recent, Color(0xFF0EA5E9), colors) {
+            QuickCard("Recents", "Recently modified files across storage", "Open", R.drawable.ic_cat_recent, Icons.Rounded.History, Color(0xFF0EA5E9), colors) {
                 onOpenCategory("recents", "Recents")
             }
         }
         item {
-            QuickCard("Private Vault", "AES-128 encrypted • Hidden from apps", if (!vaultStatus.setup) "Setup" else if (vaultStatus.unlocked) "${vaultStatus.count} items" else "Locked", R.drawable.ic_cat_vault, colors.accent.p1, colors, onOpenVault)
+            val vBadge = if (!vaultStatus.setup) "Setup" else if (vaultStatus.unlocked) "${vaultStatus.count} ${if (vaultStatus.count == 1) "item" else "items"}" else "Locked"
+            QuickCard("Private Vault", "AES-128 encrypted • Hidden from apps", vBadge, R.drawable.ic_cat_vault, Icons.Rounded.Lock, colors.accent.p1, colors, onOpenVault)
         }
         item {
-            QuickCard("Recycle Bin", "Restore or permanently delete", "$trashCount items", R.drawable.ic_cat_trash, Color(0xFFF43F5E), colors, onOpenTrash)
-        }
-        item {
-            QuickCard("Storage Cleanup", "Large files, empty folders & duplicates", "Scan", R.drawable.ic_cat_cleaner, Color(0xFF10B981), colors, onOpenCleanup)
+            QuickCard("Recycle Bin", "Restore or permanently delete", "$trashCount ${if (trashCount == 1) "item" else "items"}", R.drawable.ic_cat_trash, Icons.Rounded.DeleteOutline, Color(0xFFF43F5E), colors, onOpenTrash)
         }
         if (showRecents && recents.isNotEmpty()) {
             item {
@@ -1421,7 +1503,7 @@ private fun HomeView(
 }
 
 @Composable
-private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, iconRes: Int, tint: Color, colors: RfColors, modifier: Modifier, onClick: () -> Unit) {
+private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, iconRes: Int, vecIcon: ImageVector, tint: Color, colors: RfColors, modifier: Modifier, onClick: () -> Unit) {
     val reduced = LocalReducedMotion.current
     val speed = LocalAnimSpeed.current
     val bounce = LocalBounciness.current
@@ -1434,12 +1516,18 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
             .padding(11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Image(
-            painter = painterResource(iconRes),
-            contentDescription = title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-        )
+        if (colors.isCamo) {
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+            )
+        } else {
+            Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
+                Icon(vecIcon, title, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = colors.text, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1457,7 +1545,7 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
 }
 
 @Composable
-private fun QuickCard(title: String, sub: String, badge: String, iconRes: Int, tint: Color, colors: RfColors, onClick: () -> Unit) {
+private fun QuickCard(title: String, sub: String, badge: String, iconRes: Int, vecIcon: ImageVector, tint: Color, colors: RfColors, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -1466,12 +1554,18 @@ private fun QuickCard(title: String, sub: String, badge: String, iconRes: Int, t
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Image(
-            painter = painterResource(iconRes),
-            contentDescription = title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(13.dp))
-        )
+        if (colors.isCamo) {
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+            )
+        } else {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(tint), contentAlignment = Alignment.Center) {
+                Icon(vecIcon, title, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = colors.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
