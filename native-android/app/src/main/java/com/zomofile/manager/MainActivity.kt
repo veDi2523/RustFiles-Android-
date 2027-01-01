@@ -218,6 +218,9 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
 
     // Sheets / Modals
     var showSettings by remember { mutableStateOf(false) }
+    var showWallpaperPicker by remember { mutableStateOf(false) }
+    var wallpaperGallery by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var wallpaperLoading by remember { mutableStateOf(false) }
     var showSort by remember { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
     var createIsFile by remember { mutableStateOf(false) }
@@ -301,24 +304,61 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         }
     }
 
-    fun launchWallpaperPicker() {
-        val openDoc = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(android.content.Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        val getContent = android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
-            addCategory(android.content.Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-        }
-        try {
-            wallpaperPicker.launch(openDoc)
-        } catch (_: Throwable) {
-            try {
-                wallpaperPicker.launch(getContent)
-            } catch (_: Throwable) {
-                toast("No image picker available on this device")
+    fun applyWallpaperFromFile(sourcePath: String) {
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    val src = File(sourcePath)
+                    if (!src.exists() || src.length() == 0L) return@withContext null
+                    val oldPath = wallpaperPath
+                    val dest = File(ctx.filesDir, "wallpaper_${System.currentTimeMillis()}.jpg")
+                    src.inputStream().use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (dest.length() == 0L) {
+                        dest.delete()
+                        return@withContext null
+                    }
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(dest.absolutePath, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                        dest.delete()
+                        return@withContext null
+                    }
+                    if (oldPath != null && oldPath != dest.absolutePath) {
+                        runCatching { File(oldPath).delete() }
+                    }
+                    dest.absolutePath
+                } catch (_: Throwable) {
+                    null
+                }
             }
+            if (saved != null) {
+                wallpaperPath = saved
+                prefs.edit().putString("wallpaper_path", saved).apply()
+                showWallpaperPicker = false
+                toast("Wallpaper updated")
+            } else {
+                toast("Could not load selected image")
+            }
+        }
+    }
+
+    fun openInAppWallpaperPicker() {
+        showSettings = false
+        showWallpaperPicker = true
+        wallpaperLoading = true
+        scope.launch {
+            wallpaperGallery = withContext(Dispatchers.IO) {
+                try {
+                    RustCore.parseEntries(RustCore.scanCategory("picture"))
+                        .filter { !it.isDir && File(it.path).exists() }
+                        .sortedByDescending { it.modified }
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+            wallpaperLoading = false
         }
     }
 
@@ -1040,7 +1080,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { launchWallpaperPicker() },
+                        onClick = { openInAppWallpaperPicker() },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent.p1, contentColor = Color.White),
                         shape = RoundedCornerShape(12.dp)
@@ -1182,9 +1222,63 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Check for Updates", color = colors.text, fontWeight = FontWeight.Bold)
-                        Text("Rustfiles v2.9.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
+                        Text("Rustfiles v2.9.1 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
                     }
                     Text(updateStatus, color = colors.accent.p1, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    // Built-in Wallpaper Gallery Picker (uses native Rust picture scan, zero external picker dependency)
+    if (showWallpaperPicker) {
+        ModalBottomSheet(onDismissRequest = { showWallpaperPicker = false }, containerColor = colors.surface) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Choose Wallpaper", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        try {
+                            wallpaperPicker.launch(android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                                type = "image/*"
+                            })
+                        } catch (_: Throwable) {
+                            toast("Using built-in gallery")
+                        }
+                    }) {
+                        Text("Other App", color = colors.accent.p1, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                when {
+                    wallpaperLoading -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = colors.accent.p1)
+                    }
+                    wallpaperGallery.isEmpty() -> Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("No photos found on device", color = colors.muted, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text("Make sure All Files Access is granted.", color = colors.muted, fontSize = 12.sp)
+                        }
+                    }
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        items(wallpaperGallery, key = { it.path }) { img ->
+                            Box(
+                                Modifier
+                                    .aspectRatio(0.78f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { applyWallpaperFromFile(img.path) }
+                            ) {
+                                EntryThumb(img, Modifier.fillMaxSize(), isCamo = false)
+                            }
+                        }
+                    }
                 }
             }
         }
