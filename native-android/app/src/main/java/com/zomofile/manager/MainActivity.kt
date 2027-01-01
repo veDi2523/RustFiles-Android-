@@ -166,6 +166,10 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         }
         mutableStateOf(initial)
     }
+    var glassIcons by remember {
+        val hasSaved = prefs.contains("glass_icons")
+        mutableStateOf(if (hasSaved) prefs.getBoolean("glass_icons", false) else appTheme == AppTheme.CAMO)
+    }
     var wallpaperPath by remember { mutableStateOf(prefs.getString("wallpaper_path", null)?.takeIf { File(it).exists() }) }
     var wallpaperZoom by remember { mutableFloatStateOf(prefs.getFloat("wallpaper_zoom", 1.0f).coerceIn(1.0f, 3.0f)) }
     var wallpaperBrightness by remember { mutableFloatStateOf(prefs.getFloat("wallpaper_brightness", -0.25f).coerceIn(-0.75f, 0.45f)) }
@@ -239,41 +243,81 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     LaunchedEffect(wallpaperPath) {
         wallpaperBmp = wallpaperPath?.let { p ->
             withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     val f = File(p)
-                    if (!f.exists()) return@runCatching null
+                    if (!f.exists() || f.length() == 0L) return@withContext null
                     val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     android.graphics.BitmapFactory.decodeFile(p, bounds)
-                    val sample = (maxOf(bounds.outWidth, bounds.outHeight) / 1600).coerceAtLeast(1)
-                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                    val sample = (maxOf(bounds.outWidth, bounds.outHeight) / 1400).coerceAtLeast(1)
+                    val opts = android.graphics.BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
                     android.graphics.BitmapFactory.decodeFile(p, opts)
-                }.getOrNull()
+                } catch (_: Throwable) {
+                    null
+                }
             }
         }
     }
 
-    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
-                val saved = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val dest = File(ctx.filesDir, "wallpaper.jpg")
-                        ctx.contentResolver.openInputStream(uri)?.use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        } ?: return@runCatching null
-                        dest.absolutePath
-                    }.getOrNull()
+    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    val oldPath = wallpaperPath
+                    val dest = File(ctx.filesDir, "wallpaper_${System.currentTimeMillis()}.jpg")
+                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@withContext null
+                    if (dest.length() == 0L) {
+                        dest.delete()
+                        return@withContext null
+                    }
+                    // Verify bitmap decodes before switching
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(dest.absolutePath, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                        dest.delete()
+                        return@withContext null
+                    }
+                    if (oldPath != null && oldPath != dest.absolutePath) {
+                        runCatching { File(oldPath).delete() }
+                    }
+                    dest.absolutePath
+                } catch (_: Throwable) {
+                    null
                 }
-                if (saved != null) {
-                    // Bust cache if overwriting same path by clearing bitmap first
-                    wallpaperBmp = null
-                    wallpaperPath = null
-                    wallpaperPath = saved
-                    prefs.edit().putString("wallpaper_path", saved).apply()
-                    toast("Wallpaper updated")
-                } else {
-                    toast("Could not load image")
-                }
+            }
+            if (saved != null) {
+                wallpaperPath = saved
+                prefs.edit().putString("wallpaper_path", saved).apply()
+                toast("Wallpaper updated")
+            } else {
+                toast("Could not load selected image")
+            }
+        }
+    }
+
+    fun launchWallpaperPicker() {
+        val openDoc = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val getContent = android.content.Intent(android.content.Intent.ACTION_GET_CONTENT).apply {
+            addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        try {
+            wallpaperPicker.launch(openDoc)
+        } catch (_: Throwable) {
+            try {
+                wallpaperPicker.launch(getContent)
+            } catch (_: Throwable) {
+                toast("No image picker available on this device")
             }
         }
     }
@@ -481,7 +525,8 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     val reducedMotion = LocalReducedMotion.current
     CompositionLocalProvider(
         LocalAnimSpeed provides animSpeed,
-        LocalBounciness provides bounciness
+        LocalBounciness provides bounciness,
+        LocalGlassIcons provides glassIcons
     ) {
     Box(Modifier.fillMaxSize().background(colors.bg)) {
         // Custom Wallpaper background (zoom + dim/brightness controls)
@@ -968,11 +1013,34 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                Text("Icon Style", color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(false to "Minimal Icons", true to "Glass Icons").forEach { (isGlass, label) ->
+                        val active = glassIcons == isGlass
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .liquidPress(onClick = {
+                                    glassIcons = isGlass
+                                    prefs.edit().putBoolean("glass_icons", isGlass).apply()
+                                }, pressScaleX = 0.92f, pressScaleY = 0.90f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) colors.accent.p1 else colors.surface2)
+                                .border(1.dp, if (active) Color.Transparent else colors.border, RoundedCornerShape(14.dp))
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, color = if (active) Color.White else colors.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Text("Background Wallpaper", color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { wallpaperPicker.launch("image/*") },
+                        onClick = { launchWallpaperPicker() },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent.p1, contentColor = Color.White),
                         shape = RoundedCornerShape(12.dp)
@@ -1114,7 +1182,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Check for Updates", color = colors.text, fontWeight = FontWeight.Bold)
-                        Text("Rustfiles v2.8.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
+                        Text("Rustfiles v2.9.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
                     }
                     Text(updateStatus, color = colors.accent.p1, fontWeight = FontWeight.Bold)
                 }
@@ -1439,16 +1507,30 @@ private fun FloatingBottomNav(
                 enter = fadeIn(LiquidPhysics.morphSpring()) + scaleIn(LiquidPhysics.tactileSpring(), initialScale = 0.4f),
                 exit = fadeOut() + scaleOut(targetScale = 0.4f)
             ) {
+                val useGlass = LocalGlassIcons.current
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .liquidPress(onClick = onCreate, pressScaleX = 0.80f, pressScaleY = 0.86f)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p3)))
-                        .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                        .clip(if (useGlass) RoundedCornerShape(14.dp) else CircleShape)
+                        .then(
+                            if (useGlass) Modifier
+                            else Modifier
+                                .background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p3)))
+                                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(27.dp))
+                    if (useGlass) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_camo_add),
+                            contentDescription = "Create",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(27.dp))
+                    }
                 }
             }
             NavIcon(Icons.Rounded.Settings, R.drawable.ic_camo_settings, false, colors, onSettings)
@@ -1461,13 +1543,14 @@ private fun NavIcon(icon: ImageVector, camoIconRes: Int, active: Boolean, colors
     val reduced = LocalReducedMotion.current
     val speed = LocalAnimSpeed.current
     val bounce = LocalBounciness.current
-    val bg by animateColorAsState(if (active) colors.accent.p1.copy(alpha = if (colors.isCamo) 0.24f else 0.16f) else Color.Transparent, LiquidPhysics.morphSpring(reduced, speed, bounce), label = "nav_bg")
+    val useGlass = LocalGlassIcons.current
+    val bg by animateColorAsState(if (active) colors.accent.p1.copy(alpha = if (useGlass) 0.24f else 0.16f) else Color.Transparent, LiquidPhysics.morphSpring(reduced, speed, bounce), label = "nav_bg")
     val sc by animateFloatAsState(if (active) 1.14f else 1f, LiquidPhysics.tactileSpring(reduced, speed, bounce), label = "nav_sc")
     Box(
         Modifier.size(44.dp).scale(sc).clip(RoundedCornerShape(14.dp)).background(bg).liquidPress(onClick = onClick, pressScaleX = 0.84f, pressScaleY = 0.80f),
         contentAlignment = Alignment.Center
     ) {
-        if (colors.isCamo) {
+        if (useGlass) {
             Image(
                 painter = painterResource(camoIconRes),
                 contentDescription = null,
@@ -1537,7 +1620,8 @@ private fun HomeView(
             }
             Column(heroModifier) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (colors.isCamo) {
+                    val useGlass = LocalGlassIcons.current
+                    if (useGlass) {
                         Image(
                             painter = painterResource(R.drawable.ic_camo_folder),
                             contentDescription = null,
@@ -1545,8 +1629,18 @@ private fun HomeView(
                             modifier = Modifier.size(56.dp).clip(RoundedCornerShape(14.dp))
                         )
                     } else {
-                        Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(Color(0xFFF9A8D4), Color(0xFFEC4899)))), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Folder, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                        val badgeBg = if (colors.isDark) {
+                            Brush.linearGradient(listOf(Color.White.copy(alpha = 0.26f), colors.accent.p3.copy(alpha = 0.55f)))
+                        } else {
+                            Brush.linearGradient(listOf(Color.White.copy(alpha = 0.92f), Color.White.copy(alpha = 0.72f)))
+                        }
+                        val iconTint = if (colors.isDark) Color.White else colors.accent.p2
+                        Box(
+                            Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(badgeBg)
+                                .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(16.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Folder, null, tint = iconTint, modifier = Modifier.size(28.dp))
                         }
                     }
                     Spacer(Modifier.width(14.dp))
@@ -1574,7 +1668,7 @@ private fun HomeView(
         item {
             data class CatMeta(val key: String, val title: String, val iconRes: Int?, val vec: ImageVector, val tint: Color, val bytes: Long)
             val cats = listOf(
-                CatMeta("picture", "Picture", null, Icons.Rounded.Image, Color(0xFFEC4899), breakdown.pictureBytes),
+                CatMeta("picture", "Picture", R.drawable.ic_camo_picture, Icons.Rounded.Image, Color(0xFFEC4899), breakdown.pictureBytes),
                 CatMeta("video", "Video", R.drawable.ic_camo_video, Icons.Rounded.Videocam, Color(0xFFF97316), breakdown.videoBytes),
                 CatMeta("audio", "Audio", R.drawable.ic_camo_audio, Icons.Rounded.MusicNote, Color(0xFF7C3AED), breakdown.audioBytes),
                 CatMeta("docs", "Docs", R.drawable.ic_camo_docs, Icons.Rounded.Description, Color(0xFF4F46E5), breakdown.docsBytes),
@@ -1633,7 +1727,7 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
             .padding(11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (colors.isCamo && iconRes != null) {
+        if (LocalGlassIcons.current && iconRes != null) {
             Image(
                 painter = painterResource(iconRes),
                 contentDescription = title,
@@ -1671,7 +1765,7 @@ private fun QuickCard(title: String, sub: String, badge: String, iconRes: Int, v
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (colors.isCamo) {
+        if (LocalGlassIcons.current) {
             Image(
                 painter = painterResource(iconRes),
                 contentDescription = title,
@@ -1857,22 +1951,18 @@ private fun EntryThumb(entry: FileEntry, modifier: Modifier, isCamo: Boolean = f
         } else if (isCamo) {
             val camoRes = when {
                 entry.isDir -> R.drawable.ic_camo_folder
+                ext in IMG_EXTS -> R.drawable.ic_camo_picture
                 ext in VID_EXTS -> R.drawable.ic_camo_video
                 ext in AUD_EXTS -> R.drawable.ic_camo_audio
                 ext == "apk" -> R.drawable.ic_camo_apps
-                ext in IMG_EXTS -> null
                 else -> R.drawable.ic_camo_docs
             }
-            if (camoRes != null) {
-                Image(
-                    painter = painterResource(camoRes),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(2.dp)
-                )
-            } else {
-                Icon(Icons.Rounded.Image, null, tint = Color.White, modifier = Modifier.size(22.dp))
-            }
+            Image(
+                painter = painterResource(camoRes),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(2.dp)
+            )
         } else {
             val icon = when {
                 entry.isDir && entry.itemCount == 0 -> Icons.Rounded.FolderOpen
@@ -1928,7 +2018,7 @@ private fun FileRowCard(
             }
             Spacer(Modifier.width(8.dp))
         }
-        EntryThumb(entry, Modifier.size(44.dp), isCamo = colors.isCamo)
+        EntryThumb(entry, Modifier.size(44.dp), isCamo = LocalGlassIcons.current)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(entry.name, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1968,7 +2058,7 @@ private fun FileGridCard(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.08f)) {
-            EntryThumb(entry, Modifier.fillMaxSize(), isCamo = colors.isCamo)
+            EntryThumb(entry, Modifier.fillMaxSize(), isCamo = LocalGlassIcons.current)
             if (selectMode) {
                 Box(Modifier.align(Alignment.TopStart).padding(5.dp).size(20.dp).clip(CircleShape).background(if (selected) colors.accent.p1 else Color(0x88000000)), contentAlignment = Alignment.Center) {
                     if (selected) Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
@@ -2080,7 +2170,7 @@ private fun CleanupView(
                     if (filteredLarge.isEmpty()) item { Text("None found", color = colors.muted, fontSize = 12.sp) }
                     items(filteredLarge, key = { "lf_${it.path}" }) { e ->
                         Row(Modifier.fillMaxWidth().rfCard(colors, RoundedCornerShape(16.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            EntryThumb(e, Modifier.size(40.dp), isCamo = colors.isCamo)
+                            EntryThumb(e, Modifier.size(40.dp), isCamo = LocalGlassIcons.current)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(e.name, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2117,7 +2207,7 @@ private fun CleanupView(
                     if (report.emptyDirs.isEmpty()) item { Text("No empty folders", color = colors.muted, fontSize = 12.sp) }
                     items(report.emptyDirs, key = { "ed_${it.path}" }) { d ->
                         Row(Modifier.fillMaxWidth().rfCard(colors, RoundedCornerShape(16.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (colors.isCamo) {
+                            if (LocalGlassIcons.current) {
                                 Image(painterResource(R.drawable.ic_camo_folder), null, modifier = Modifier.size(28.dp))
                             } else {
                                 Icon(Icons.Rounded.FolderOpen, null, tint = colors.muted)
@@ -2144,8 +2234,9 @@ private fun TrashView(colors: RfColors, items: List<TrashEntry>, onEmpty: () -> 
         else LazyColumn(contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             items(items, key = { it.id }) { e ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(18.dp)).padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(if (colors.isCamo) Color.Transparent else Color(0xFFF43F5E)), contentAlignment = Alignment.Center) {
-                        if (colors.isCamo) {
+                    val useGlass = LocalGlassIcons.current
+                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(if (useGlass) Color.Transparent else Color(0xFFF43F5E)), contentAlignment = Alignment.Center) {
+                        if (useGlass) {
                             Image(painterResource(if (e.isDir) R.drawable.ic_camo_folder else R.drawable.ic_camo_trash), null, modifier = Modifier.fillMaxSize())
                         } else {
                             Icon(if (e.isDir) Icons.Rounded.Folder else Icons.Rounded.DeleteOutline, null, tint = Color.White)
@@ -2181,9 +2272,10 @@ private fun VaultView(colors: RfColors, vault: VaultManager, items: List<VaultIt
                         .clickable { onPreview(item) }.padding(11.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(if (colors.isCamo && thumb == null) Color.Transparent else colors.accent.p1), contentAlignment = Alignment.Center) {
+                    val useGlass = LocalGlassIcons.current
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(if (useGlass && thumb == null) Color.Transparent else colors.accent.p1), contentAlignment = Alignment.Center) {
                         if (thumb != null) Image(thumb!!.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        else if (colors.isCamo) Image(painterResource(R.drawable.ic_camo_vault), null, modifier = Modifier.fillMaxSize())
+                        else if (useGlass) Image(painterResource(R.drawable.ic_camo_vault), null, modifier = Modifier.fillMaxSize())
                         else Icon(Icons.Rounded.Lock, null, tint = Color.White, modifier = Modifier.size(20.dp))
                     }
                     Spacer(Modifier.width(10.dp))
@@ -2349,7 +2441,7 @@ private fun UniversalPagerViewer(
                 else -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                            EntryThumb(item, Modifier.size(160.dp), isCamo = colors.isCamo)
+                            EntryThumb(item, Modifier.size(160.dp), isCamo = LocalGlassIcons.current)
                             Spacer(Modifier.height(16.dp))
                             Text(item.name, color = Color.White, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center, fontSize = 16.sp)
                             Spacer(Modifier.height(4.dp))

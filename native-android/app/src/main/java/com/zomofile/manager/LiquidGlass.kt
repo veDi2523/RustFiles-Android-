@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 val LocalReducedMotion = compositionLocalOf { false }
 val LocalAnimSpeed = compositionLocalOf { 1.0f }     // 0.5x = snappy, 2.0x = relaxed
 val LocalBounciness = compositionLocalOf { 0.65f }   // 0.0 = smooth/no bounce, 1.0 = super bouncy
+val LocalGlassIcons = compositionLocalOf { false }   // false = Minimal vector icons, true = Glass PNG icons
 
 @Composable
 fun rememberReducedMotion(): Boolean {
