@@ -154,10 +154,8 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     val prefs = remember { ctx.getSharedPreferences("rustfiles_prefs", Context.MODE_PRIVATE) }
 
     var darkMode by remember { mutableStateOf(prefs.getBoolean("dark", false)) }
-    var glassMode by remember { mutableStateOf(prefs.getBoolean("glass", false)) }
-    var frostOpacity by remember { mutableFloatStateOf(prefs.getFloat("frost_opacity", 0.82f).coerceIn(0.45f, 0.96f)) }
-    var frostGlow by remember { mutableFloatStateOf(prefs.getFloat("frost_glow", 0.62f).coerceIn(0.15f, 1.0f)) }
     var animSpeed by remember { mutableFloatStateOf(prefs.getFloat("anim_speed", 1.0f).coerceIn(0.5f, 2.0f)) }
+    var bounciness by remember { mutableFloatStateOf(prefs.getFloat("bounciness", 0.65f).coerceIn(0.0f, 1.0f)) }
     var accentKey by remember { mutableStateOf(prefs.getString("accent", "purple") ?: "purple") }
     var deletingPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showHidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
@@ -169,14 +167,13 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     var sortKey by remember { mutableStateOf(SortKey.entries.firstOrNull { it.name == prefs.getString("sort", "NAME") } ?: SortKey.NAME) }
     var sortAsc by remember { mutableStateOf(prefs.getBoolean("sort_asc", true)) }
 
-    val colors = rfColors(darkMode, glassMode, accentByKey(accentKey))
+    val colors = rfColors(darkMode, accentByKey(accentKey))
 
     var screen by remember { mutableStateOf(Screen.HOME) }
     var rootPath by remember { mutableStateOf("/storage/emulated/0") }
     var currentPath by remember { mutableStateOf("/storage/emulated/0") }
     var browserTitle by remember { mutableStateOf("Storage") }
     var activeCategory by remember { mutableStateOf<String?>(null) }
-    var recentsTab by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -266,7 +263,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
 
     fun openDir(path: String, title: String = File(path).name.ifEmpty { "Storage" }) {
         if (screen == Screen.VAULT) { vault.lock(); vaultStatus = vault.status() }
-        screen = Screen.BROWSER; activeCategory = null; recentsTab = false
+        screen = Screen.BROWSER; activeCategory = null
         currentPath = path; browserTitle = title; selectMode = false; selectedPaths = emptySet()
         scope.launch {
             val items = withContext(Dispatchers.IO) { RustCore.parseEntries(RustCore.listDir(path, showHidden)) }
@@ -276,7 +273,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
 
     fun openCategory(cat: String, title: String) {
         if (screen == Screen.VAULT) { vault.lock(); vaultStatus = vault.status() }
-        screen = Screen.BROWSER; activeCategory = cat; recentsTab = (cat == "recents")
+        screen = Screen.BROWSER; activeCategory = cat
         browserTitle = title; selectMode = false; selectedPaths = emptySet()
         scope.launch {
             val items = withContext(Dispatchers.IO) { RustCore.parseEntries(RustCore.scanCategory(cat)) }
@@ -424,13 +421,10 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     // Root Layout
     val reducedMotion = LocalReducedMotion.current
     CompositionLocalProvider(
-        LocalFrostOpacity provides frostOpacity,
-        LocalFrostTint provides frostGlow,
-        LocalAnimSpeed provides animSpeed
+        LocalAnimSpeed provides animSpeed,
+        LocalBounciness provides bounciness
     ) {
     Box(Modifier.fillMaxSize().background(colors.bg)) {
-        // Silky 90/120 Hz radial-gradient ambient orbs (zero full-screen blur overhead)
-        LiquidGlassAmbientBackground(colors = colors, darkMode = darkMode, enabled = glassMode, tintStrength = frostGlow)
 
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             // Top Bar
@@ -438,8 +432,12 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AnimatedVisibility(visible = screen != Screen.HOME, enter = fadeIn(LiquidPhysics.morphSpring(reducedMotion)) + scaleIn(LiquidPhysics.tactileSpring(reducedMotion)), exit = fadeOut() + scaleOut()) {
-                    IconBtn(Icons.Rounded.ArrowBackIosNew, colors, darkMode, glassMode) {
+                AnimatedVisibility(
+                    visible = screen != Screen.HOME,
+                    enter = fadeIn(LiquidPhysics.morphSpring(reducedMotion, animSpeed, bounciness)) + scaleIn(LiquidPhysics.tactileSpring(reducedMotion, animSpeed, bounciness)),
+                    exit = fadeOut() + scaleOut()
+                ) {
+                    IconBtn(Icons.Rounded.ArrowBackIosNew, colors) {
                         if (screen == Screen.VAULT || screen == Screen.TRASH || screen == Screen.CLEANUP) goHome()
                         else {
                             val parent = File(currentPath).parent
@@ -464,29 +462,37 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                IconBtn(if (gridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView, colors, darkMode, glassMode) {
-                    gridView = !gridView
-                    prefs.edit().putBoolean("grid", gridView).apply()
-                    if (gridView) { showGridSlider = true; gridSliderTick++ } else showGridSlider = false
+                AnimatedVisibility(
+                    visible = screen == Screen.BROWSER,
+                    enter = fadeIn(LiquidPhysics.morphSpring(reducedMotion, animSpeed, bounciness)) + scaleIn(LiquidPhysics.tactileSpring(reducedMotion, animSpeed, bounciness)),
+                    exit = fadeOut() + scaleOut()
+                ) {
+                    Row {
+                        IconBtn(if (gridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView, colors) {
+                            gridView = !gridView
+                            prefs.edit().putBoolean("grid", gridView).apply()
+                            if (gridView) { showGridSlider = true; gridSliderTick++ } else showGridSlider = false
+                        }
+                        Spacer(Modifier.width(8.dp))
+                    }
                 }
-                Spacer(Modifier.width(8.dp))
-                IconBtn(if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, colors, darkMode, glassMode) {
+                IconBtn(if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, colors) {
                     searchOpen = !searchOpen
                     if (!searchOpen) searchQuery = ""
                 }
             }
 
-            // Morphing Liquid Glass Search Bar
+            // Morphing Search Bar
             AnimatedVisibility(
                 visible = searchOpen,
-                enter = fadeIn(LiquidPhysics.morphSpring(reducedMotion)) + scaleIn(LiquidPhysics.morphSpring(reducedMotion), initialScale = 0.88f) + slideInVertically(LiquidPhysics.morphSpring(reducedMotion)) { -it / 2 },
+                enter = fadeIn(LiquidPhysics.morphSpring(reducedMotion, animSpeed, bounciness)) + scaleIn(LiquidPhysics.morphSpring(reducedMotion, animSpeed, bounciness), initialScale = 0.88f) + slideInVertically(LiquidPhysics.morphSpring(reducedMotion, animSpeed, bounciness)) { -it / 2 },
                 exit = fadeOut() + scaleOut(targetScale = 0.92f) + slideOutVertically { -it / 2 }
             ) {
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(18.dp))
+                        .rfCard(colors, RoundedCornerShape(18.dp))
                 ) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -550,7 +556,6 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         rootPath = rootPath,
                         currentPath = currentPath,
                         activeCategory = activeCategory,
-                        recentsTab = recentsTab,
                         items = browserItems,
                         gridView = gridView,
                         gridCols = gridCols,
@@ -561,10 +566,6 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                         selectedPaths = selectedPaths,
                         deletingPaths = deletingPaths,
                         onCrumbClick = { openDir(it) },
-                        onTabSwitch = { toRecents ->
-                            recentsTab = toRecents
-                            if (toRecents) openCategory("recents", "Recents") else openDir(currentPath, "Storage")
-                        },
                         onGridColsChange = {
                             gridCols = it; prefs.edit().putInt("grid_cols", it).apply()
                             showGridSlider = true; gridSliderTick++
@@ -817,11 +818,9 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             }
         }
 
-        // Gliding Morph Floating Liquid Glass Bottom Navigation Bar
+        // Gliding Morph Floating Bottom Navigation Bar
         FloatingBottomNav(
             colors = colors,
-            darkMode = darkMode,
-            glassMode = glassMode,
             activeIndex = when (screen) { Screen.HOME -> 0; Screen.BROWSER -> 1; else -> 0 },
             onHome = { goHome() },
             onFiles = { openDir(rootPath, "Storage") },
@@ -847,53 +846,16 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
     }
     }
 
-    // Settings Modal (live frost preview & animation speed slider)
+    // Settings Modal (animation speed + bounciness sliders, no frosted glass)
     if (showSettings) {
-        val sheetBg = if (glassMode) {
-            if (darkMode) Color(0xFF191730).copy(alpha = frostOpacity.coerceIn(0.65f, 0.96f))
-            else Color(0xFFFFFFFF).copy(alpha = frostOpacity.coerceIn(0.70f, 0.97f))
-        } else colors.surface
-        ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = sheetBg) {
+        ModalBottomSheet(onDismissRequest = { showSettings = false }, containerColor = colors.surface) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp).padding(bottom = 26.dp)) {
                 Text("Settings & Appearance", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(10.dp))
                 ToggleRow("Dark Mode", "Light & deep indigo theme", darkMode, colors) {
                     darkMode = it; prefs.edit().putBoolean("dark", it).apply()
                 }
-                ToggleRow("Frosted Glass", "Creamy translucent glass over glow", glassMode, colors) {
-                    glassMode = it; prefs.edit().putBoolean("glass", it).apply()
-                }
-                AnimatedVisibility(visible = glassMode) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        // Live preview swatch inside sheet so user sees frost immediately!
-                        Box(
-                            Modifier.fillMaxWidth().height(42.dp).padding(bottom = 8.dp)
-                                .liquidGlass(colors, darkMode, true, RoundedCornerShape(14.dp), frostOverride = frostOpacity),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("Live Frost Preview • ${(frostOpacity * 100).toInt()}%", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Frost Opacity", color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${(frostOpacity * 100).toInt()}%", color = colors.muted, fontSize = 12.sp)
-                        }
-                        Slider(
-                            value = frostOpacity,
-                            onValueChange = { frostOpacity = it; prefs.edit().putFloat("frost_opacity", it).apply() },
-                            valueRange = 0.45f..0.96f
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Ambient Glow", color = colors.text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${(frostGlow * 100).toInt()}%", color = colors.muted, fontSize = 12.sp)
-                        }
-                        Slider(
-                            value = frostGlow,
-                            onValueChange = { frostGlow = it; prefs.edit().putFloat("frost_glow", it).apply() },
-                            valueRange = 0.15f..1.0f
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Animation Speed", color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -911,6 +873,24 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                     value = animSpeed,
                     onValueChange = { animSpeed = it; prefs.edit().putFloat("anim_speed", it).apply() },
                     valueRange = 0.5f..2.0f
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Bounciness", color = colors.text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        when {
+                            bounciness < 0.25f -> "Smooth"
+                            bounciness > 0.75f -> "Extra Bouncy"
+                            else -> "Bouncy (${(bounciness * 100).toInt()}%)"
+                        },
+                        color = colors.accent.p1,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Slider(
+                    value = bounciness,
+                    onValueChange = { bounciness = it; prefs.edit().putFloat("bounciness", it).apply() },
+                    valueRange = 0.0f..1.0f
                 )
                 ToggleRow("Show Hidden Files", "Reveal dot-files in folders", showHidden, colors) {
                     showHidden = it; prefs.edit().putBoolean("hidden", it).apply()
@@ -964,7 +944,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Check for Updates", color = colors.text, fontWeight = FontWeight.Bold)
-                        Text("Rustfiles v2.4.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
+                        Text("Rustfiles v2.5.0 Native (Rust + Kotlin)", color = colors.muted, fontSize = 11.sp)
                     }
                     Text(updateStatus, color = colors.accent.p1, fontWeight = FontWeight.Bold)
                 }
@@ -1072,24 +1052,22 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         )
     }
 
-    // Vault Setup Dialog
+    // Vault Setup Dialog (password only — recovery key auto-generated, zero email)
     if (showVaultSetup) {
         var pw by remember { mutableStateOf("") }
-        var email by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showVaultSetup = false },
             containerColor = colors.surface,
             title = { Text("Create Private Vault", color = colors.text, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("AES-128-GCM encrypted & hidden from all galleries.", color = colors.muted, fontSize = 12.sp)
-                    OutlinedTextField(value = pw, onValueChange = { pw = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                    OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Recovery Email") }, singleLine = true)
+                    Text("AES-128-GCM encrypted & hidden from all galleries. Reset using Biometrics or your generated 16-char Recovery Key.", color = colors.muted, fontSize = 12.sp)
+                    OutlinedTextField(value = pw, onValueChange = { pw = it }, label = { Text("Password (min 4 chars)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    vault.setup(pw, email).onSuccess { code ->
+                    vault.setup(pw).onSuccess { code ->
                         showVaultSetup = false; recoveryCodeShown = code; vaultStatus = vault.status()
                     }.onFailure { toast(it.message ?: "Setup failed") }
                 }) { Text("Create") }
@@ -1098,25 +1076,31 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         )
     }
 
-    // Recovery Code Dialog
+    // Recovery Key Dialog (no email — copy or write down)
     recoveryCodeShown?.let { code ->
+        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
         AlertDialog(
             onDismissRequest = { recoveryCodeShown = null; openVaultScreen() },
             containerColor = colors.surface,
-            title = { Text("Save Recovery Code", color = colors.text, fontWeight = FontWeight.ExtraBold) },
+            title = { Text("Save Recovery Key", color = colors.text, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Use this code to reset your password anytime without losing vault files.", color = colors.muted, fontSize = 12.sp)
+                    Text("Use this key (or Biometrics) to reset your Vault password anytime without losing files.", color = colors.muted, fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
                     Text(code, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = colors.accent.p1)
                 }
             },
             confirmButton = { Button(onClick = { recoveryCodeShown = null; openVaultScreen() }) { Text("Open Vault") } },
-            dismissButton = { TextButton(onClick = { vault.openRecoveryEmail(code) }) { Text("Email Code") } }
+            dismissButton = {
+                TextButton(onClick = {
+                    clip.setText(androidx.compose.ui.text.AnnotatedString(code))
+                    toast("Recovery key copied")
+                }) { Text("Copy Key") }
+            }
         )
     }
 
-    // Vault Unlock Dialog
+    // Vault Unlock Dialog (Password / Biometric / Reset via Biometric or Key ONLY)
     if (showVaultUnlock) {
         var pw by remember { mutableStateOf("") }
         AlertDialog(
@@ -1125,7 +1109,6 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
             title = { Text("Unlock Private Vault", color = colors.text, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (vaultStatus.maskedEmail.isNotBlank()) Text("Recovery: ${vaultStatus.maskedEmail}", color = colors.muted, fontSize = 11.sp)
                     OutlinedTextField(value = pw, onValueChange = { pw = it }, label = { Text("Vault Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                     if (vaultStatus.bioAvailable && vaultStatus.bioEnabled) {
                         OutlinedButton(onClick = {
@@ -1136,7 +1119,7 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
                             Icon(Icons.Rounded.Fingerprint, null); Spacer(Modifier.width(6.dp)); Text("Use Fingerprint / Face")
                         }
                     }
-                    TextButton(onClick = { showVaultUnlock = false; showVaultReset = true }) { Text("Forgot password? Reset via email") }
+                    TextButton(onClick = { showVaultUnlock = false; showVaultReset = true }) { Text("Forgot password? Reset with Biometric or Key") }
                 }
             },
             confirmButton = {
@@ -1150,28 +1133,48 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
         )
     }
 
-    // Vault Reset Dialog
+    // Vault Reset Dialog — ONLY Biometric OR 16-char Recovery Key
     if (showVaultReset) {
         var code by remember { mutableStateOf("") }
         var newPw by remember { mutableStateOf("") }
+        var bioVerified by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showVaultReset = false },
             containerColor = colors.surface,
             title = { Text("Reset Vault Password", color = colors.text, fontWeight = FontWeight.ExtraBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Recovery Code") }, singleLine = true)
-                    OutlinedTextField(value = newPw, onValueChange = { newPw = it }, label = { Text("New Password") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                    Text("Reset using either Biometrics or your 16-character Recovery Key.", color = colors.muted, fontSize = 12.sp)
+                    if (vaultStatus.bioAvailable && vaultStatus.bioEnabled && !bioVerified) {
+                        OutlinedButton(
+                            onClick = {
+                                vault.promptBiometric(activity, onSuccess = {
+                                    bioVerified = true; toast("Verified! Enter your new password.")
+                                }, onFallback = { if (it != null) toast(it) })
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Fingerprint, null); Spacer(Modifier.width(6.dp)); Text("Verify with Biometrics")
+                        }
+                    }
+                    if (!bioVerified) {
+                        OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("16-char Recovery Key") }, singleLine = true)
+                    } else {
+                        Text("✓ Identity verified via Biometrics", color = Color(0xFF10B981), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedTextField(value = newPw, onValueChange = { newPw = it }, label = { Text("New Password (min 4 chars)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    vault.resetPassword(code, newPw).onSuccess { nc ->
+                    val res = if (bioVerified) vault.resetPasswordWithUnlockedDek(newPw)
+                    else vault.resetPassword(code, newPw)
+                    res.onSuccess { nc ->
                         showVaultReset = false; recoveryCodeShown = nc; vaultStatus = vault.status()
-                    }.onFailure { toast(it.message ?: "Invalid code") }
+                    }.onFailure { toast(it.message ?: "Invalid recovery key") }
                 }) { Text("Reset") }
             },
-            dismissButton = { TextButton(onClick = { vault.openRecoveryEmail("") }) { Text("Open Email") } }
+            dismissButton = { TextButton(onClick = { showVaultReset = false }) { Text("Cancel") } }
         )
     }
 
@@ -1203,15 +1206,15 @@ private fun RustfilesApp(activity: FragmentActivity, vault: VaultManager, autoLo
 }
 
 @Composable
-private fun IconBtn(icon: ImageVector, colors: RfColors, darkMode: Boolean = false, glassMode: Boolean = false, onClick: () -> Unit) {
+private fun IconBtn(icon: ImageVector, colors: RfColors, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(40.dp)
-            .liquidPress(onClick = onClick, pressScaleX = 0.86f, pressScaleY = 0.84f)
-            .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(14.dp)),
+            .liquidPress(onClick = onClick, pressScaleX = 0.84f, pressScaleY = 0.82f)
+            .rfCard(colors, RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, null, tint = colors.text, modifier = Modifier.size(20.dp))
+        MorphIcon(icon = icon, tint = colors.text, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -1240,8 +1243,6 @@ private fun ToggleRow(title: String, sub: String, checked: Boolean, colors: RfCo
 @Composable
 private fun FloatingBottomNav(
     colors: RfColors,
-    darkMode: Boolean,
-    glassMode: Boolean,
     activeIndex: Int,
     onHome: () -> Unit,
     onFiles: () -> Unit,
@@ -1253,19 +1254,19 @@ private fun FloatingBottomNav(
         modifier = modifier
             .fillMaxWidth()
             .height(66.dp)
-            .liquidGlass(colors, darkMode, glassMode, RoundedCornerShape(26.dp))
+            .rfCard(colors, RoundedCornerShape(26.dp), fillTint = colors.navBg)
     ) {
         Row(
             Modifier.fillMaxSize().padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            NavIcon(Icons.Rounded.Home, activeIndex == 0, colors, onHome)
-            NavIcon(Icons.Rounded.Folder, activeIndex == 1, colors, onFiles)
+            NavIcon(if (activeIndex == 0) Icons.Rounded.Home else Icons.Rounded.Home, activeIndex == 0, colors, onHome)
+            NavIcon(if (activeIndex == 1) Icons.Rounded.FolderOpen else Icons.Rounded.Folder, activeIndex == 1, colors, onFiles)
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .liquidPress(onClick = onCreate, pressScaleX = 0.82f, pressScaleY = 0.88f)
+                    .liquidPress(onClick = onCreate, pressScaleX = 0.80f, pressScaleY = 0.86f)
                     .clip(RoundedCornerShape(17.dp))
                     .background(Brush.linearGradient(listOf(colors.accent.p1, colors.accent.p3)))
                     .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(17.dp)),
@@ -1280,13 +1281,16 @@ private fun FloatingBottomNav(
 
 @Composable
 private fun NavIcon(icon: ImageVector, active: Boolean, colors: RfColors, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (active) colors.accent.p1.copy(alpha = 0.16f) else Color.Transparent, bouncySpring(), label = "nav_bg")
-    val sc by animateFloatAsState(if (active) 1.12f else 1f, bouncySpring(), label = "nav_sc")
+    val reduced = LocalReducedMotion.current
+    val speed = LocalAnimSpeed.current
+    val bounce = LocalBounciness.current
+    val bg by animateColorAsState(if (active) colors.accent.p1.copy(alpha = 0.16f) else Color.Transparent, LiquidPhysics.morphSpring(reduced, speed, bounce), label = "nav_bg")
+    val sc by animateFloatAsState(if (active) 1.14f else 1f, LiquidPhysics.tactileSpring(reduced, speed, bounce), label = "nav_sc")
     Box(
-        Modifier.size(44.dp).scale(sc).clip(RoundedCornerShape(14.dp)).background(bg).clickable(onClick = onClick),
+        Modifier.size(44.dp).scale(sc).clip(RoundedCornerShape(14.dp)).background(bg).liquidPress(onClick = onClick, pressScaleX = 0.84f, pressScaleY = 0.80f),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, null, tint = if (active) colors.accent.p1 else colors.muted, modifier = Modifier.size(23.dp))
+        MorphIcon(icon = icon, tint = if (active) colors.accent.p1 else colors.muted, modifier = Modifier.size(23.dp))
     }
 }
 
@@ -1385,6 +1389,11 @@ private fun HomeView(
             }
         }
         item {
+            QuickCard("Recents", "Recently modified files across storage", "Open", Icons.Rounded.History, Color(0xFF0EA5E9), colors) {
+                onOpenCategory("recents", "Recents")
+            }
+        }
+        item {
             QuickCard("Private Vault", "AES-128 encrypted • Hidden from apps", if (!vaultStatus.setup) "Setup" else if (vaultStatus.unlocked) "${vaultStatus.count} items" else "Locked", Icons.Rounded.Lock, colors.accent.p1, colors, onOpenVault)
         }
         item {
@@ -1410,13 +1419,14 @@ private fun HomeView(
 @Composable
 private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon: ImageVector, tint: Color, colors: RfColors, modifier: Modifier, onClick: () -> Unit) {
     val reduced = LocalReducedMotion.current
-    val sweep by animateFloatAsState(fraction * 360f, LiquidPhysics.morphSpring(reduced), label = "ring")
+    val speed = LocalAnimSpeed.current
+    val bounce = LocalBounciness.current
+    val sweep by animateFloatAsState(fraction * 360f, LiquidPhysics.morphSpring(reduced, speed, bounce), label = "ring")
     val pct = (fraction * 100).toInt()
-    val isDark = colors.isDark
     Row(
         modifier
-            .liquidPress(onClick = onClick, pressScaleX = 0.95f, pressScaleY = 0.92f)
-            .liquidGlass(colors, isDark, glassMode = true, shape = RoundedCornerShape(22.dp))
+            .liquidPress(onClick = onClick, pressScaleX = 0.93f, pressScaleY = 0.90f)
+            .rfCard(colors, RoundedCornerShape(22.dp))
             .padding(11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1441,12 +1451,11 @@ private fun CategoryCard(title: String, sizeLabel: String, fraction: Float, icon
 
 @Composable
 private fun QuickCard(title: String, sub: String, badge: String, icon: ImageVector, tint: Color, colors: RfColors, onClick: () -> Unit) {
-    val isDark = colors.isDark
     Row(
         Modifier
             .fillMaxWidth()
-            .liquidPress(onClick = onClick, pressScaleX = 0.96f, pressScaleY = 0.94f)
-            .liquidGlass(colors, isDark, glassMode = true, shape = RoundedCornerShape(20.dp))
+            .liquidPress(onClick = onClick, pressScaleX = 0.95f, pressScaleY = 0.92f)
+            .rfCard(colors, RoundedCornerShape(20.dp))
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1470,7 +1479,6 @@ private fun BrowserView(
     rootPath: String,
     currentPath: String,
     activeCategory: String?,
-    recentsTab: Boolean,
     items: List<FileEntry>,
     gridView: Boolean,
     gridCols: Int,
@@ -1481,7 +1489,6 @@ private fun BrowserView(
     selectedPaths: Set<String>,
     deletingPaths: Set<String>,
     onCrumbClick: (String) -> Unit,
-    onTabSwitch: (Boolean) -> Unit,
     onGridColsChange: (Int) -> Unit,
     onToggleSelect: () -> Unit,
     onOpenSort: () -> Unit,
@@ -1504,27 +1511,7 @@ private fun BrowserView(
                 }
             }
         }
-        // Morphing Sliding Segmented Tabs
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().height(44.dp).clip(CircleShape).background(colors.surface2).padding(4.dp)
-        ) {
-            val half = maxWidth / 2
-            val offsetX by animateDpAsState(if (recentsTab) half else 0.dp, bouncySpring(), label = "seg_pill")
-            Box(
-                Modifier.offset(x = offsetX).width(half).fillMaxHeight().clip(CircleShape)
-                    .background(Brush.horizontalGradient(listOf(colors.accent.p1, colors.accent.p2)))
-            )
-            Row(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f).fillMaxHeight().clickable { onTabSwitch(false) }, contentAlignment = Alignment.Center) {
-                    Text("Storage", color = if (!recentsTab) Color.White else colors.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-                Box(Modifier.weight(1f).fillMaxHeight().clickable { onTabSwitch(true) }, contentAlignment = Alignment.Center) {
-                    Text("Recents", color = if (recentsTab) Color.White else colors.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        // Toolbar
+        // Toolbar (Recents segmented bar removed — Recents now lives on Home)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("${items.size} items", color = colors.muted, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             SmallPill(if (selectMode) "Done" else "Select", colors, onToggleSelect)
@@ -1683,17 +1670,14 @@ private fun FileRowCard(
     onAction: (String, FileEntry) -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val isDark = colors.isDark
     Row(
         Modifier
             .fillMaxWidth()
-            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.97f, pressScaleY = 0.95f)
-            .liquidGlass(
+            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.96f, pressScaleY = 0.93f)
+            .rfCard(
                 colors = colors,
-                darkMode = isDark,
-                glassMode = true,
                 shape = RoundedCornerShape(20.dp),
-                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.22f) else null
+                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.16f) else null
             )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1731,17 +1715,14 @@ private fun FileGridCard(
     onAction: (String, FileEntry) -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val isDark = colors.isDark
     Column(
         Modifier
             .fillMaxWidth()
-            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.95f, pressScaleY = 0.92f)
-            .liquidGlass(
+            .liquidPress(onClick = onClick, onLongClick = onLongClick, pressScaleX = 0.93f, pressScaleY = 0.90f)
+            .rfCard(
                 colors = colors,
-                darkMode = isDark,
-                glassMode = true,
                 shape = RoundedCornerShape(20.dp),
-                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.22f) else null
+                fillTint = if (selected) colors.accent.p1.copy(alpha = 0.16f) else null
             )
             .padding(7.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1796,61 +1777,111 @@ private fun CleanupView(
     onRescan: () -> Unit,
     onTrash: (FileEntry) -> Unit
 ) {
+    val tabs = listOf("All", "Large", "Duplicates", "Empty", "Images", "Videos", "Audio", "Docs", "APKs")
+    var activeTab by remember { mutableStateOf("All") }
+
+    fun matchesType(ext: String, tab: String): Boolean {
+        val e = ext.lowercase()
+        return when (tab) {
+            "Images" -> e in IMG_EXTS
+            "Videos" -> e in VID_EXTS
+            "Audio" -> e in AUD_EXTS
+            "Docs" -> e in TXT_EXTS || e == "pdf" || e == "doc" || e == "docx" || e == "xls" || e == "xlsx" || e == "ppt" || e == "pptx"
+            "APKs" -> e == "apk" || e == "apks" || e == "xapk"
+            else -> true
+        }
+    }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (report != null) "Reclaimable: ${fmtSize(report.reclaimableBytes)}" else "Scanning storage...",
                 color = colors.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
             )
             SmallPill("Rescan", colors, onRescan)
         }
+        // All + File Type Filter Tabs
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            tabs.forEach { tab ->
+                val sel = activeTab == tab
+                Box(
+                    Modifier
+                        .liquidPress(onClick = { activeTab = tab }, pressScaleX = 0.90f, pressScaleY = 0.88f)
+                        .clip(CircleShape)
+                        .background(if (sel) colors.accent.p1 else colors.surface2)
+                        .border(1.dp, if (sel) Color.Transparent else colors.border, CircleShape)
+                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                ) {
+                    Text(tab, color = if (sel) Color.White else colors.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
         if (loading || report == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = colors.accent.p1) }
         } else {
+            val isTypeTab = activeTab in listOf("Images", "Videos", "Audio", "Docs", "APKs")
+            val filteredLarge = report.largeFiles.filter { !isTypeTab || matchesType(it.ext, activeTab) }
+            val filteredDups = report.duplicateGroups.mapNotNull { g ->
+                val f = g.filter { !isTypeTab || matchesType(it.ext, activeTab) }
+                if (f.size >= 2) f else null
+            }
+            val showLarge = activeTab == "All" || activeTab == "Large" || isTypeTab
+            val showDups = activeTab == "All" || activeTab == "Duplicates" || isTypeTab
+            val showEmpty = activeTab == "All" || activeTab == "Empty"
+
             LazyColumn(contentPadding = PaddingValues(bottom = 104.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                item {
-                    Text("Large Files (>50 MB) • ${report.largeFiles.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                }
-                if (report.largeFiles.isEmpty()) item { Text("None found", color = colors.muted, fontSize = 12.sp) }
-                items(report.largeFiles, key = { "lf_${it.path}" }) { e ->
-                    Row(Modifier.fillMaxWidth().liquidGlass(colors, colors.isDark, true, RoundedCornerShape(16.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        EntryThumb(e, Modifier.size(40.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(e.name, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(fmtSize(e.size), color = colors.muted, fontSize = 11.sp)
+                if (showLarge) {
+                    item {
+                        Text("Large Files (>50 MB) • ${filteredLarge.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                    }
+                    if (filteredLarge.isEmpty()) item { Text("None found", color = colors.muted, fontSize = 12.sp) }
+                    items(filteredLarge, key = { "lf_${it.path}" }) { e ->
+                        Row(Modifier.fillMaxWidth().rfCard(colors, RoundedCornerShape(16.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            EntryThumb(e, Modifier.size(40.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(e.name, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(fmtSize(e.size), color = colors.muted, fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onTrash(e) }) { Text("Trash", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) }
                         }
-                        TextButton(onClick = { onTrash(e) }) { Text("Trash", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) }
                     }
                 }
-                item {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Duplicate Groups • ${report.duplicateGroups.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                }
-                if (report.duplicateGroups.isEmpty()) item { Text("No duplicates detected", color = colors.muted, fontSize = 12.sp) }
-                items(report.duplicateGroups.size) { idx ->
-                    val group = report.duplicateGroups[idx]
-                    Column(Modifier.fillMaxWidth().liquidGlass(colors, colors.isDark, true, RoundedCornerShape(16.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${group.size}× copies • ${fmtSize(group.firstOrNull()?.size ?: 0)}", color = colors.accent.p1, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        group.forEachIndexed { gi, f ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(f.name, color = colors.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                if (gi > 0) TextButton(onClick = { onTrash(f) }) { Text("Remove", color = Color(0xFFF43F5E), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                if (showDups) {
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Duplicate Groups • ${filteredDups.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                    }
+                    if (filteredDups.isEmpty()) item { Text("No duplicates detected", color = colors.muted, fontSize = 12.sp) }
+                    items(filteredDups.size) { idx ->
+                        val group = filteredDups[idx]
+                        Column(Modifier.fillMaxWidth().rfCard(colors, RoundedCornerShape(16.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${group.size}× copies • ${fmtSize(group.firstOrNull()?.size ?: 0)}", color = colors.accent.p1, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            group.forEachIndexed { gi, f ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(f.name, color = colors.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    if (gi > 0) TextButton(onClick = { onTrash(f) }) { Text("Remove", color = Color(0xFFF43F5E), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                }
                             }
                         }
                     }
                 }
-                item {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Empty Folders • ${report.emptyDirs.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                }
-                if (report.emptyDirs.isEmpty()) item { Text("No empty folders", color = colors.muted, fontSize = 12.sp) }
-                items(report.emptyDirs, key = { "ed_${it.path}" }) { d ->
-                    Row(Modifier.fillMaxWidth().liquidGlass(colors, colors.isDark, true, RoundedCornerShape(16.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.FolderOpen, null, tint = colors.muted)
-                        Spacer(Modifier.width(10.dp))
-                        Text(d.name, color = colors.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { onTrash(d) }) { Text("Trash", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) }
+                if (showEmpty) {
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Empty Folders • ${report.emptyDirs.size}", color = colors.text, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                    }
+                    if (report.emptyDirs.isEmpty()) item { Text("No empty folders", color = colors.muted, fontSize = 12.sp) }
+                    items(report.emptyDirs, key = { "ed_${it.path}" }) { d ->
+                        Row(Modifier.fillMaxWidth().rfCard(colors, RoundedCornerShape(16.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.FolderOpen, null, tint = colors.muted)
+                            Spacer(Modifier.width(10.dp))
+                            Text(d.name, color = colors.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onTrash(d) }) { Text("Trash", color = Color(0xFFF43F5E), fontWeight = FontWeight.Bold) }
+                        }
                     }
                 }
             }

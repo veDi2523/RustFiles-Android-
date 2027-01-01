@@ -28,51 +28,29 @@ data class RfColors(
 )
 
 /**
- * High-contrast, WCAG-readable palettes across all 4 modes:
- * Light, Dark, Light + Frosted Glass, Dark + Frosted Glass.
+ * Crisp, high-contrast Light & Dark Material palettes.
  */
-fun rfColors(dark: Boolean, glass: Boolean, accent: AccentPalette): RfColors = when {
-    dark && glass -> RfColors(
-        bg = Color(0xFF0A0916),
-        surface = Color(0xCC1E1C38),
-        surface2 = Color(0xB82B284C),
-        text = Color(0xFFF8F7FF),
-        muted = Color(0xFFC2BEE3),
-        border = Color(0x36FFFFFF),
-        navBg = Color(0xCC1B1933),
-        isDark = true,
-        accent = accent
-    )
-    dark -> RfColors(
+fun rfColors(dark: Boolean, accent: AccentPalette): RfColors = if (dark) {
+    RfColors(
         bg = Color(0xFF0F0E1C),
         surface = Color(0xFF1B1930),
         surface2 = Color(0xFF282546),
         text = Color(0xFFF8F7FF),
         muted = Color(0xFFB4B0D6),
         border = Color(0x28A78BFA),
-        navBg = Color(0xF51B1930),
+        navBg = Color(0xFF19172E),
         isDark = true,
         accent = accent
     )
-    glass -> RfColors(
-        bg = Color(0xFFE6E1FC),
-        surface = Color(0xCCFFFFFF),
-        surface2 = Color(0xB8ECE9FA),
-        text = Color(0xFF121028),
-        muted = Color(0xFF4D4972),
-        border = Color(0xD8FFFFFF),
-        navBg = Color(0xD8FFFFFF),
-        isDark = false,
-        accent = accent
-    )
-    else -> RfColors(
+} else {
+    RfColors(
         bg = Color(0xFFF5F4FB),
         surface = Color(0xFFFFFFFF),
         surface2 = Color(0xFFECEAF7),
         text = Color(0xFF121028),
         muted = Color(0xFF635F82),
         border = Color(0x187250F5),
-        navBg = Color(0xF5FFFFFF),
+        navBg = Color(0xFFFFFFFF),
         isDark = false,
         accent = accent
     )

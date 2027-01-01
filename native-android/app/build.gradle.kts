@@ -34,8 +34,8 @@ android {
         applicationId = "com.zomofile.manager"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2004000
-        versionName = "2.4.0"
+        versionCode = 2005000
+        versionName = "2.5.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

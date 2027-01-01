@@ -1,43 +1,40 @@
 package com.zomofile.manager
 
 import android.provider.Settings
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import kotlin.math.cos
-import kotlin.math.sin
 
 val LocalReducedMotion = compositionLocalOf { false }
-val LocalFrostOpacity = compositionLocalOf { 0.80f }
-val LocalFrostTint = compositionLocalOf { 0.58f }
-val LocalAnimSpeed = compositionLocalOf { 1.0f } // 0.5x = snappy, 1.0x = normal, 2.0x = relaxed
+val LocalAnimSpeed = compositionLocalOf { 1.0f }     // 0.5x = snappy, 2.0x = relaxed
+val LocalBounciness = compositionLocalOf { 0.65f }   // 0.0 = smooth/no bounce, 1.0 = super bouncy
 
 @Composable
 fun rememberReducedMotion(): Boolean {
@@ -52,96 +49,89 @@ fun rememberReducedMotion(): Boolean {
 }
 
 /**
- * Silky-smooth 90/120 Hz physics curves scaled dynamically by user Animation Speed.
+ * Dynamic spring physics engine driven by user Animation Speed & Bounciness sliders.
  */
 object LiquidPhysics {
     private fun scaleStiffness(base: Float, speed: Float): Float {
-        // speed < 1 => faster (higher stiffness), speed > 1 => slower/relaxed (lower stiffness)
         val s = speed.coerceIn(0.4f, 2.5f)
         return base / (s * s)
     }
 
-    fun <T> morphSpring(reduced: Boolean = false, speed: Float = 1f) =
-        if (reduced) tween<T>(durationMillis = 0)
-        else spring<T>(dampingRatio = 0.82f, stiffness = scaleStiffness(380f, speed))
+    private fun dampingFromBounce(bounciness: Float, floor: Float = 0.40f, ceil: Float = 0.96f): Float {
+        val b = bounciness.coerceIn(0f, 1f)
+        return ceil - (ceil - floor) * b
+    }
 
-    fun <T> tactileSpring(reduced: Boolean = false, speed: Float = 1f) =
+    fun <T> morphSpring(reduced: Boolean = false, speed: Float = 1f, bounciness: Float = 0.65f) =
         if (reduced) tween<T>(durationMillis = 0)
-        else spring<T>(dampingRatio = 0.72f, stiffness = scaleStiffness(500f, speed))
+        else spring<T>(
+            dampingRatio = dampingFromBounce(bounciness, floor = 0.42f, ceil = 0.95f),
+            stiffness = scaleStiffness(380f, speed)
+        )
 
-    fun <T> fluidSpring(reduced: Boolean = false, speed: Float = 1f) =
+    fun <T> tactileSpring(reduced: Boolean = false, speed: Float = 1f, bounciness: Float = 0.65f) =
         if (reduced) tween<T>(durationMillis = 0)
-        else spring<T>(dampingRatio = 0.86f, stiffness = scaleStiffness(300f, speed))
+        else spring<T>(
+            dampingRatio = dampingFromBounce(bounciness, floor = 0.36f, ceil = 0.92f),
+            stiffness = scaleStiffness(520f, speed)
+        )
 
-    fun <T> elasticBounce(reduced: Boolean = false, speed: Float = 1f) =
+    fun <T> elasticBounce(reduced: Boolean = false, speed: Float = 1f, bounciness: Float = 0.65f) =
         if (reduced) tween<T>(durationMillis = 0)
-        else spring<T>(dampingRatio = 0.76f, stiffness = scaleStiffness(Spring.StiffnessMediumLow, speed))
+        else spring<T>(
+            dampingRatio = dampingFromBounce(bounciness, floor = 0.38f, ceil = 0.92f),
+            stiffness = scaleStiffness(300f, speed)
+        )
 }
 
 /**
- * Creamy frosted Liquid Glass surface — reads frostOpacity live with optional explicit override.
+ * Crisp elevated Material surface with subtle accent rim (zero blur/overdraw overhead).
  */
 @Composable
-fun Modifier.liquidGlass(
+fun Modifier.rfCard(
     colors: RfColors,
-    darkMode: Boolean,
-    glassMode: Boolean,
     shape: Shape = RoundedCornerShape(20.dp),
-    highlightAlpha: Float = if (darkMode) 0.24f else 0.90f,
-    fillTint: Color? = null,
-    frostOverride: Float? = null
+    fillTint: Color? = null
 ): Modifier {
-    val frost = (frostOverride ?: LocalFrostOpacity.current).coerceIn(0.35f, 0.98f)
-    val topFill = fillTint ?: if (darkMode) {
-        if (glassMode) Color(0xFF211E3E).copy(alpha = frost) else colors.surface
-    } else {
-        if (glassMode) Color(0xFFFFFFFF).copy(alpha = frost) else colors.surface
-    }
-    val bottomFill = fillTint?.copy(alpha = (fillTint.alpha * 0.84f)) ?: if (darkMode) {
-        if (glassMode) Color(0xFF141229).copy(alpha = (frost * 0.88f).coerceIn(0.30f, 0.95f)) else colors.surface
-    } else {
-        if (glassMode) Color(0xFFF1EFFC).copy(alpha = (frost * 0.90f).coerceIn(0.32f, 0.96f)) else colors.surface
-    }
-
-    val specularRim = Brush.linearGradient(
+    val fill = fillTint ?: colors.surface
+    val rim = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (glassMode) highlightAlpha else (if (darkMode) 0.14f else 0.50f)),
-            colors.accent.p1.copy(alpha = if (glassMode) (if (darkMode) 0.34f else 0.24f) else 0.10f),
-            Color(0xFF5EEAD4).copy(alpha = if (glassMode) (if (darkMode) 0.22f else 0.18f) else 0.06f),
-            Color.White.copy(alpha = if (glassMode) (if (darkMode) 0.14f else 0.56f) else 0.08f)
+            if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.85f),
+            colors.accent.p1.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
+            colors.border
         )
     )
-
     return this
         .clip(shape)
-        .background(brush = Brush.verticalGradient(listOf(topFill, bottomFill)), shape = shape)
-        .border(width = if (glassMode) 1.dp else 0.8.dp, brush = specularRim, shape = shape)
+        .background(fill, shape)
+        .border(width = 0.9.dp, brush = rim, shape = shape)
 }
 
 /**
- * Silky GPU-only tactile press feedback respecting user Animation Speed.
+ * Bouncy GPU-only tactile press feedback driven by user Animation Speed & Bounciness.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.liquidPress(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    pressScaleX: Float = 0.96f,
-    pressScaleY: Float = 0.94f
+    pressScaleX: Float = 0.94f,
+    pressScaleY: Float = 0.91f
 ): Modifier {
     val reduced = LocalReducedMotion.current
     val speed = LocalAnimSpeed.current
+    val bounce = LocalBounciness.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
 
     val sx by animateFloatAsState(
         targetValue = if (pressed) pressScaleX else 1f,
-        animationSpec = LiquidPhysics.tactileSpring(reduced, speed),
+        animationSpec = LiquidPhysics.tactileSpring(reduced, speed, bounce),
         label = "lp_sx"
     )
     val sy by animateFloatAsState(
         targetValue = if (pressed) pressScaleY else 1f,
-        animationSpec = LiquidPhysics.tactileSpring(reduced, speed),
+        animationSpec = LiquidPhysics.tactileSpring(reduced, speed, bounce),
         label = "lp_sy"
     )
 
@@ -159,46 +149,27 @@ fun Modifier.liquidPress(
 }
 
 /**
- * Ultra-fast 90/120 Hz ambient iridescent orbs (zero full-screen blur overhead).
+ * Morphing animated icon that smoothly rotates, scales, and crossfades on state change.
  */
 @Composable
-fun LiquidGlassAmbientBackground(
-    colors: RfColors,
-    darkMode: Boolean,
-    enabled: Boolean,
-    tintStrength: Float = 0.58f
+fun MorphIcon(
+    icon: ImageVector,
+    tint: Color,
+    modifier: Modifier = Modifier
 ) {
-    if (!enabled) return
     val reduced = LocalReducedMotion.current
     val speed = LocalAnimSpeed.current
-    var phase by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(reduced, speed) {
-        if (reduced) return@LaunchedEffect
-        var startNanos = 0L
-        while (true) {
-            withFrameNanos { nanos ->
-                if (startNanos == 0L) startNanos = nanos
-                val rate = 0.22f / speed.coerceIn(0.4f, 2.5f)
-                phase = ((nanos - startNanos) / 1_000_000_000f) * rate
-            }
-        }
-    }
-
-    val orbAlpha = (if (darkMode) 0.58f else 0.48f) * tintStrength.coerceIn(0.15f, 1f)
-
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val c1 = Offset(w * (0.20f + 0.10f * sin(phase)), h * (0.12f + 0.05f * cos(phase * 0.8f)))
-        val c2 = Offset(w * (0.85f + 0.07f * cos(phase * 0.9f)), h * (0.45f + 0.08f * sin(phase * 0.7f)))
-        val c3 = Offset(w * (0.26f + 0.12f * cos(phase * 0.6f)), h * (0.86f + 0.04f * sin(phase * 1.1f)))
-        val r1 = w * 0.82f
-        val r2 = w * 0.74f
-        val r3 = w * 0.70f
-
-        drawCircle(Brush.radialGradient(listOf(colors.accent.p1.copy(alpha = orbAlpha), Color.Transparent), c1, r1), r1, c1)
-        drawCircle(Brush.radialGradient(listOf(Color(0xFF2DD4BF).copy(alpha = orbAlpha * 0.88f), Color.Transparent), c2, r2), r2, c2)
-        drawCircle(Brush.radialGradient(listOf(Color(0xFFF472B6).copy(alpha = orbAlpha * 0.84f), Color.Transparent), c3, r3), r3, c3)
+    val bounce = LocalBounciness.current
+    AnimatedContent(
+        targetState = icon,
+        transitionSpec = {
+            (fadeIn(LiquidPhysics.morphSpring(reduced, speed, bounce)) +
+                scaleIn(LiquidPhysics.tactileSpring(reduced, speed, bounce), initialScale = 0.45f)) togetherWith
+                (fadeOut(tween(if (reduced) 0 else 110)) +
+                    scaleOut(tween(if (reduced) 0 else 110), targetScale = 0.45f))
+        },
+        label = "morph_icon"
+    ) { target ->
+        Icon(target, contentDescription = null, tint = tint, modifier = modifier)
     }
 }

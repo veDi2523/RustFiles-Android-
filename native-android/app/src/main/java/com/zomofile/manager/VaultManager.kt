@@ -45,7 +45,6 @@ data class VaultItem(
 data class VaultStatus(
     val setup: Boolean,
     val unlocked: Boolean,
-    val maskedEmail: String,
     val count: Int,
     val bioAvailable: Boolean,
     val bioEnabled: Boolean
@@ -185,12 +184,6 @@ class VaultManager(private val context: Context) {
         }
     }
 
-    private fun mask(email: String): String {
-        val at = email.indexOf('@')
-        if (at <= 1) return email
-        return "${email.substring(0, 2.coerceAtMost(at))}***${email.substring(at)}"
-    }
-
     fun status(): VaultStatus {
         val mf = metaFile()
         val bm = BiometricManager.from(context)
@@ -198,34 +191,30 @@ class VaultManager(private val context: Context) {
         val bioAvail = bm.canAuthenticate(bioOnly) == BiometricManager.BIOMETRIC_SUCCESS ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 bm.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS)
-        if (!mf.exists()) return VaultStatus(false, false, "", 0, bioAvail, false)
+        if (!mf.exists()) return VaultStatus(false, false, 0, bioAvail, false)
         return try {
             val m = JSONObject(mf.readText())
             VaultStatus(
                 setup = true,
                 unlocked = unlockedDek != null,
-                maskedEmail = mask(m.optString("email", "")),
                 count = unlockedDek?.let { loadIndex(it).length() } ?: -1,
                 bioAvailable = bioAvail,
                 bioEnabled = m.optString("bioWrappedDek", "").isNotBlank()
             )
         } catch (_: Exception) {
-            VaultStatus(true, unlockedDek != null, "", -1, bioAvail, false)
+            VaultStatus(true, unlockedDek != null, -1, bioAvail, false)
         }
     }
 
-    fun setup(password: String, email: String): Result<String> = runCatching {
+    fun setup(password: String): Result<String> = runCatching {
         val pw = password.trim()
-        val em = email.trim()
         require(pw.length >= 4) { "Password must be at least 4 characters" }
-        require(em.contains("@") && em.contains(".")) { "Enter a valid recovery email" }
         val dek = ByteArray(16).also { random.nextBytes(it) }
         val pwSalt = ByteArray(16).also { random.nextBytes(it) }
         val code = genCode()
         val recSalt = ByteArray(16).also { random.nextBytes(it) }
         val meta = JSONObject().apply {
             put("algo", "AES-128-GCM")
-            put("email", em)
             put("pwSalt", Base64.encodeToString(pwSalt, Base64.NO_WRAP))
             put("pwWrappedDek", Base64.encodeToString(gcmEncrypt(deriveKek(pw, pwSalt), dek), Base64.NO_WRAP))
             put("recSalt", Base64.encodeToString(recSalt, Base64.NO_WRAP))
@@ -312,21 +301,23 @@ class VaultManager(private val context: Context) {
         newCode
     }
 
-    fun openRecoveryEmail(code: String) {
-        val email = runCatching { JSONObject(metaFile().readText()).optString("email", "") }.getOrDefault("")
-        if (email.isBlank()) return
-        val body = if (code.isNotBlank())
-            "Your Rustfiles Private Vault Recovery Code:\n\n$code\n\nKeep this email safe to reset your password anytime."
-        else
-            "Rustfiles Private Vault password reset requested for $email.\nFind your saved Recovery Code email and enter it in Rustfiles."
-        suppressAutoLockOnce = true
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${Uri.encode(email)}")).apply {
-            putExtra(Intent.EXTRA_EMAIL, arrayOf(email))
-            putExtra(Intent.EXTRA_SUBJECT, "Rustfiles Vault Recovery Code")
-            putExtra(Intent.EXTRA_TEXT, body)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(Intent.createChooser(intent, "Send recovery email")) }
+    /**
+     * Re-wraps the already-unlocked DEK (e.g. after biometric verification) with a new password
+     * and generates a fresh 16-char recovery key.
+     */
+    fun resetPasswordWithUnlockedDek(newPassword: String): Result<String> = runCatching {
+        val dek = unlockedDek ?: error("Verify with biometrics or recovery key first")
+        require(newPassword.trim().length >= 4) { "Password must be at least 4 characters" }
+        val m = JSONObject(metaFile().readText())
+        val newPwSalt = ByteArray(16).also { random.nextBytes(it) }
+        val newCode = genCode()
+        val newRecSalt = ByteArray(16).also { random.nextBytes(it) }
+        m.put("pwSalt", Base64.encodeToString(newPwSalt, Base64.NO_WRAP))
+        m.put("pwWrappedDek", Base64.encodeToString(gcmEncrypt(deriveKek(newPassword.trim(), newPwSalt), dek), Base64.NO_WRAP))
+        m.put("recSalt", Base64.encodeToString(newRecSalt, Base64.NO_WRAP))
+        m.put("recWrappedDek", Base64.encodeToString(gcmEncrypt(deriveKek(newCode, newRecSalt), dek), Base64.NO_WRAP))
+        metaFile().writeText(m.toString())
+        newCode
     }
 
     private fun loadIndex(dek: ByteArray): JSONArray = try {
